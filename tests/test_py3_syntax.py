@@ -1,8 +1,18 @@
 import ast
+import sys
 
 from ast_decompiler import decompile
 
 from .tests import assert_decompiles, check, skip_after, skip_before
+
+
+def _can_parse(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return False
+    else:
+        return True
 
 
 def test_MatMult() -> None:
@@ -248,10 +258,85 @@ def test_FormattedValue() -> None:
     check('f"{{"')
     check('f"}}"')
     check('f"{{{a}"')
+    check('''f""" {f"{f'a'+'b'}"+"c"} """''')
+    check("""f""" + "'''" + """{f"'"!a}""" + "'''" + """ """)
+    check('''f"'\\""''')
+    check(
+        'f"{long_name or long_name or long_name or long_name or long_name or long_name or long_name or long_name}"'
+    )
 
 
 def test_formatted_dict_with_format_spec() -> None:
     check("f\"{ {} :'''}\"")
+
+
+def test_nested_f_string() -> None:
+    check("f'{f\"\"}'")
+    check("f'{f\"x\"}'")
+    if sys.version_info >= (3, 12):
+        check('f\'{f"\\""}\'')
+    check("f'{f\"{x}\"}'")
+    check("f'''{f'{f\"{b}\"}'}'''")
+
+
+def test_f_string_expression_string_quote_selection() -> None:
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.Constant(value='has "double" quote'), conversion=-1
+                )
+            ]
+        )
+    )
+    source = decompile(node)
+    assert ast.dump(ast.parse(source, mode="eval")) == ast.dump(node)
+
+
+def test_nested_f_string_in_format_spec() -> None:
+    for source in (
+        "f\"{x:{f'{y}'}}\"",
+        "f\"{x:{'width'}}\"",
+        "f\"{x:{b'width'}}\"",
+        'f"""{x:{f\'{y:{f"{z}"}}\'}}"""',
+    ):
+        tree = ast.parse(source, mode="eval")
+        result = ast.parse(decompile(tree), mode="eval")
+        assert ast.dump(result) == ast.dump(tree)
+
+
+def _f_string_expr_limit() -> int:
+    n = 0
+    source = "x"
+    while True:
+        for delimiter in ("'", '"', '"""', "'''"):
+            nested = "f" + delimiter + "{" + source + "}" + delimiter
+            try:
+                compile(nested, "<test>", "eval")
+            except SyntaxError:
+                continue
+            else:
+                source = nested
+                break
+        else:
+            return n
+        n += 1
+
+
+def _nested_f_string(depth: int) -> str:
+    source = "x"
+    delimiters = ("'", '"', '"""', "'''")
+    for i in range(depth):
+        delimiter = delimiters[i % len(delimiters)]
+        source = "f" + delimiter + "{" + source + "}" + delimiter
+    return source
+
+
+def test_nested_f_string_up_to_supported_limit() -> None:
+    limit = _f_string_expr_limit()
+    assert limit > 0
+    for depth in range(1, limit + 1):
+        check(_nested_f_string(depth))
 
 
 def test_Bytes() -> None:
@@ -412,6 +497,8 @@ def test_tstring() -> None:
     check("t'}}'")
     check("t'{{{a}}}'")
     check("t'{a}é'")
+    check("t'{f\"{x}\"}'")
+    check("t'{f'{f'{x}'}'}'")
 
 
 @skip_before((3, 14))
@@ -427,6 +514,48 @@ def test_tstring_generated_interpolation() -> None:
     )
     node = ast.Expression(body=ast.TemplateStr(values=[interpolation]))
     assert decompile(node) == "t'{a + b}'"
+
+
+@skip_before((3, 14))
+def test_tstring_generated_interpolation_nested_f_string() -> None:
+    value: ast.expr = ast.Name(id="x", ctx=ast.Load())
+    for depth in range(5):
+        value = ast.JoinedStr(
+            values=[
+                ast.Constant(value=f"l{depth}="),
+                ast.FormattedValue(value=value, conversion=-1),
+            ]
+        )
+        interpolation = ast.Interpolation(value=value, str=None, conversion=-1)
+        node = ast.Expression(body=ast.TemplateStr(values=[interpolation]))
+        check(decompile(node))
+
+
+@skip_before((3, 15))
+def test_tstring_interpolation_with_braced_expression_str() -> None:
+    node = ast.Expression(
+        body=ast.TemplateStr(
+            values=[
+                ast.Interpolation(
+                    value=ast.DictComp(
+                        key=ast.Name(id="x", ctx=ast.Load()),
+                        value=None,
+                        generators=[
+                            ast.comprehension(
+                                target=ast.Name(id="y", ctx=ast.Store()),
+                                iter=ast.Name(id="z", ctx=ast.Load()),
+                                ifs=[],
+                                is_async=0,
+                            )
+                        ],
+                    ),
+                    str=" {**x for y in z}",
+                    conversion=-1,
+                )
+            ]
+        )
+    )
+    check(decompile(node))
 
 
 @skip_before((3, 14))
@@ -497,3 +626,43 @@ def test_with_tuple_context_manager() -> None:
     )
     assert_decompiles("with ((a,)), b:\n    pass", "with (a,), b:\n    pass\n")
     assert_decompiles("with (()):\n    pass", "with ():\n    pass\n")
+
+@skip_before((3, 14))
+def test_tstring_preserves_braced_expression_whitespace() -> None:
+    for expression in ("{a, b}", "{a: b}", "{a for a in b}", "{a: b for a, b in c}"):
+        for conversion in ("", "!a", "!r", "!s"):
+            for leading, trailing in ((" ", " "), (" ", ""), ("\t", ""), ("  ", "\t")):
+                source = "t'{" + leading + expression + trailing + conversion + "}'"
+                tree = ast.parse(source, mode="eval")
+                result = ast.parse(decompile(tree), mode="eval")
+                assert ast.dump(result) == ast.dump(tree)
+
+
+def test_f_string_expression_bytes_quote_selection() -> None:
+    check("f'{b\"\"!s}'")
+    check("f'{b\"abc\"}'")
+    check("f\"{b'abc'}\"")
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.Constant(value=b'has "double" quote'), conversion=-1
+                )
+            ]
+        )
+    )
+    assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
+
+
+def test_nested_f_string_with_both_triple_quotes() -> None:
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.JoinedStr(values=[ast.Constant(value="'")]), conversion=97
+                ),
+                ast.Constant(value="'" * 3 + '"' * 3),
+            ]
+        )
+    )
+    assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
