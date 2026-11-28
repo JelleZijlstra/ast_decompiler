@@ -356,6 +356,19 @@ class Decompiler(ast.NodeVisitor):
         # escape quotes; expressions must also avoid nested f-string delimiters.
         for literals in (expression_literals + literal_text, expression_literals):
             for delimiter in delimiters:
+                if len(delimiter) == 1 and any(
+                    "\n" in value for value in expression_literals + literal_text
+                ):
+                    continue
+                if not all(
+                    any(
+                        self.string_delimiter_fits(value, quote)
+                        and not self.f_string_delimiters_conflict(delimiter, quote)
+                        for quote in delimiters
+                    )
+                    for value in expression_literals
+                ):
+                    continue
                 if all(delimiter not in value for value in literals) and not any(
                     self.f_string_delimiters_conflict(delimiter, child_delimiter)
                     for child_delimiter in child_delimiters
@@ -369,6 +382,14 @@ class Decompiler(ast.NodeVisitor):
                 yield value.value
                 if value.format_spec is not None:
                     yield from self.f_string_expressions(value.format_spec)
+
+    @staticmethod
+    def string_delimiter_fits(value: str, delimiter: str) -> bool:
+        if delimiter in value:
+            return False
+        if len(delimiter) == 1:
+            return "\n" not in value
+        return not value.endswith(delimiter[0])
 
     @staticmethod
     def f_string_delimiters_conflict(parent: str, child: str) -> bool:
@@ -992,18 +1013,23 @@ class Decompiler(ast.NodeVisitor):
             self.write(s)
             self.write('"""')
             return
-        if self.has_parent_of_type(ast.FormattedValue):
+        in_f_string_expression = self.has_parent_of_type(ast.FormattedValue)
+        if in_f_string_expression:
             delimiter = self.string_delimiter_in_f_string_expr(string_value)
         else:
             delimiter = "'"
         self.write(delimiter)
-        s = string_value.encode("unicode-escape").decode("ascii")
-        s = s.replace(delimiter, "\\" + delimiter)
+        if in_f_string_expression and sys.version_info < (3, 12):
+            # Backslashes are forbidden in expressions, even inside literals.
+            s = string_value
+        else:
+            s = string_value.encode("unicode-escape").decode("ascii")
+            s = s.replace(delimiter[0], "\\" + delimiter[0])
         self.write(s)
         self.write(delimiter)
 
     def string_delimiter_in_f_string_expr(self, string_value: str) -> str:
-        if not self.f_string_delimiters:
+        if sys.version_info >= (3, 12) or not self.f_string_delimiters:
             return '"'
         f_string_delimiter = self.f_string_delimiters[-1]
         if "'" in f_string_delimiter:
@@ -1011,11 +1037,9 @@ class Decompiler(ast.NodeVisitor):
         else:
             delimiters = ("'", "'''", '"', '"""')
         for delimiter in delimiters:
-            if delimiter in string_value:
+            if not self.string_delimiter_fits(string_value, delimiter):
                 continue
-            if sys.version_info < (3, 12) and self.f_string_delimiters_conflict(
-                f_string_delimiter, delimiter
-            ):
+            if self.f_string_delimiters_conflict(f_string_delimiter, delimiter):
                 continue
             return delimiter
         if "'" in f_string_delimiter:
@@ -1079,13 +1103,16 @@ class Decompiler(ast.NodeVisitor):
                 self.f_string_delimiters[-1] if self.f_string_delimiters else "'"
             )
             quote_to_escape = delimiter[0]
-            self.write(
-                value.value.encode("unicode-escape")
-                .decode("ascii")
-                .replace(quote_to_escape, "\\" + quote_to_escape)
-                .replace("{", "{{")
-                .replace("}", "}}")
-            )
+            if sys.version_info < (3, 12) and len(self.f_string_delimiters) > 1:
+                # Nested literal text is also inside the outer expression.
+                text = value.value
+            else:
+                text = (
+                    value.value.encode("unicode-escape")
+                    .decode("ascii")
+                    .replace(quote_to_escape, "\\" + quote_to_escape)
+                )
+            self.write(text.replace("{", "{{").replace("}", "}}"))
         else:
             self.visit(value)
 
