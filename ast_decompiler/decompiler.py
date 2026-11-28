@@ -9,7 +9,17 @@ import cmath
 from contextlib import contextmanager
 import math
 import sys
-from typing import Any, Dict, Generator, Iterable, Optional, Sequence, Type, Union
+from typing import (
+    Any,
+    Dict,
+    Generator,
+    Iterable,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+)
 
 _OP_TO_STR = {
     ast.Add: "+",
@@ -146,6 +156,93 @@ class KeywordArg(ast.AST):
         self.value = value
 
 
+class _FStringQuotePlan:
+    """Choose quotes together: before Python 3.12, every outer quote matters."""
+
+    _delimiters = ("'", '"', '"""', "'''")
+
+    def __init__(self) -> None:
+        self.delimiters: Dict[ast.JoinedStr, str] = {}
+        self.literals: Dict[ast.Constant, Sequence[Tuple[str, str]]] = {}
+
+    def build(self, node: ast.JoinedStr, outer: Tuple[str, ...] = ()) -> bool:
+        for delimiter in self._delimiters:
+            if any(quote in delimiter for quote in outer):
+                continue
+            active = outer + (delimiter,)
+            if self._contents_fit(node, active, closing=True):
+                self.delimiters[node] = delimiter
+                return True
+        return False
+
+    def _contents_fit(
+        self, node: ast.JoinedStr, active: Tuple[str, ...], closing: bool = False
+    ) -> bool:
+        for index, value in enumerate(node.values):
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                if len(active) == 1:
+                    continue  # Outermost literal text can escape any quotes.
+                text = value.value
+                if any(quote in text for quote in active):
+                    return False
+                if "\n" in text and any(len(quote) == 1 for quote in active):
+                    return False
+                if closing and index == len(node.values) - 1:
+                    if text.endswith(active[-1][0]):
+                        return False
+            elif isinstance(value, ast.FormattedValue):
+                if not self._expression_fits(value.value, active):
+                    return False
+                if isinstance(value.format_spec, ast.JoinedStr):
+                    if not self._contents_fit(value.format_spec, active):
+                        return False
+        return True
+
+    def _expression_fits(self, node: ast.AST, active: Tuple[str, ...]) -> bool:
+        if isinstance(node, ast.JoinedStr):
+            return self.build(node, active)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            text = node.value
+            if isinstance(text, bytes):
+                text = text.decode("latin1")
+            delimiter = self._literal_delimiter(text, active)
+            if delimiter is not None:
+                self.literals[node] = [(delimiter, text)]
+                return True
+            # Adjacent literals preserve the Constant AST while separating quote
+            # runs that cannot appear inside any single compatible literal.
+            parts = []
+            for character in text:
+                delimiter = self._literal_delimiter(character, active)
+                if delimiter is None:
+                    return False
+                parts.append((delimiter, character))
+            if not parts:
+                return False
+            self.literals[node] = parts
+            return True
+        return all(
+            self._expression_fits(child, active) for child in ast.iter_child_nodes(node)
+        )
+
+    def _literal_delimiter(self, text: str, active: Tuple[str, ...]) -> Optional[str]:
+        if "\\" in text or "\0" in text:
+            return None
+        if "\n" in text and any(len(quote) == 1 for quote in active):
+            return None
+        for delimiter in self._delimiters:
+            if delimiter in text:
+                continue
+            if len(delimiter) == 1 and "\n" in text:
+                continue
+            if len(delimiter) == 3 and text.endswith(delimiter[0]):
+                continue
+            source = delimiter + text + delimiter
+            if not any(quote in source for quote in active):
+                return delimiter
+        return None
+
+
 class Decompiler(ast.NodeVisitor):
     def __init__(
         self, indentation: int, line_length: int, starting_indentation: int
@@ -155,6 +252,7 @@ class Decompiler(ast.NodeVisitor):
         self.current_indentation = starting_indentation
         self.node_stack = []
         self.f_string_delimiters = []
+        self.f_string_quote_plan: Optional[_FStringQuotePlan] = None
         self.indentation = indentation
         self.max_line_length = line_length
 
@@ -331,71 +429,6 @@ class Decompiler(ast.NodeVisitor):
                 self.f_string_delimiters.pop()
         else:
             yield
-
-    def f_string_delimiter(self, node: ast.JoinedStr) -> str:
-        if sys.version_info >= (3, 12):
-            return "'"
-        delimiters = ("'", '"', '"""', "'''")
-        expression_literals = []
-        child_delimiters = []
-        for expression in self.f_string_expressions(node):
-            for child in ast.walk(expression):
-                if isinstance(child, ast.Constant):
-                    if isinstance(child.value, str):
-                        expression_literals.append(child.value)
-                    elif isinstance(child.value, bytes):
-                        expression_literals.append(child.value.decode("latin1"))
-                elif isinstance(child, ast.JoinedStr):
-                    child_delimiters.append(self.f_string_delimiter(child))
-        literal_text = [
-            value.value
-            for value in node.values
-            if isinstance(value, ast.Constant) and isinstance(value.value, str)
-        ]
-        # Prefer unescaped literal text. Before 3.12, only literal text can
-        # escape quotes; expressions must also avoid nested f-string delimiters.
-        for literals in (expression_literals + literal_text, expression_literals):
-            for delimiter in delimiters:
-                if len(delimiter) == 1 and any(
-                    "\n" in value for value in expression_literals + literal_text
-                ):
-                    continue
-                if not all(
-                    any(
-                        self.string_delimiter_fits(value, quote)
-                        and not self.f_string_delimiters_conflict(delimiter, quote)
-                        for quote in delimiters
-                    )
-                    for value in expression_literals
-                ):
-                    continue
-                if all(delimiter not in value for value in literals) and not any(
-                    self.f_string_delimiters_conflict(delimiter, child_delimiter)
-                    for child_delimiter in child_delimiters
-                ):
-                    return delimiter
-        return delimiters[0]
-
-    def f_string_expressions(self, node: ast.JoinedStr) -> Iterable[ast.expr]:
-        for value in node.values:
-            if isinstance(value, ast.FormattedValue):
-                yield value.value
-                if value.format_spec is not None:
-                    yield from self.f_string_expressions(value.format_spec)
-
-    @staticmethod
-    def string_delimiter_fits(value: str, delimiter: str) -> bool:
-        if delimiter in value:
-            return False
-        if len(delimiter) == 1:
-            return "\n" not in value
-        return not value.endswith(delimiter[0])
-
-    @staticmethod
-    def f_string_delimiters_conflict(parent: str, child: str) -> bool:
-        if len(parent) == 1:
-            return child.startswith(parent)
-        return parent == child
 
     def generic_visit(self, node: ast.AST) -> None:
         raise NotImplementedError(f"missing visit method for {node!r}")
@@ -1004,6 +1037,14 @@ class Decompiler(ast.NodeVisitor):
                 self.write(repr(number))
 
     def write_string(self, string_value: str, kind: Optional[str] = None) -> None:
+        in_f_string_expression = self.has_parent_of_type(ast.FormattedValue)
+        if in_f_string_expression and sys.version_info < (3, 12):
+            assert self.f_string_quote_plan is not None
+            parts = self.f_string_quote_plan.literals[self.node_stack[-1]]
+            self.write(
+                " ".join((kind or "") + quote + text + quote for quote, text in parts)
+            )
+            return
         if kind is not None:
             self.write(kind)
         if isinstance(self.get_parent_node(), ast.Expr) and '"""' not in string_value:
@@ -1020,38 +1061,12 @@ class Decompiler(ast.NodeVisitor):
             self.write(s)
             self.write('"""')
             return
-        in_f_string_expression = self.has_parent_of_type(ast.FormattedValue)
-        if in_f_string_expression:
-            delimiter = self.string_delimiter_in_f_string_expr(string_value)
-        else:
-            delimiter = "'"
+        delimiter = '"' if in_f_string_expression else "'"
         self.write(delimiter)
-        if in_f_string_expression and sys.version_info < (3, 12):
-            # Backslashes are forbidden in expressions, even inside literals.
-            s = string_value
-        else:
-            s = string_value.encode("unicode-escape").decode("ascii")
-            s = s.replace(delimiter[0], "\\" + delimiter[0])
+        s = string_value.encode("unicode-escape").decode("ascii")
+        s = s.replace(delimiter, "\\" + delimiter)
         self.write(s)
         self.write(delimiter)
-
-    def string_delimiter_in_f_string_expr(self, string_value: str) -> str:
-        if sys.version_info >= (3, 12) or not self.f_string_delimiters:
-            return '"'
-        f_string_delimiter = self.f_string_delimiters[-1]
-        if "'" in f_string_delimiter:
-            delimiters = ('"', '"""', "'", "'''")
-        else:
-            delimiters = ("'", "'''", '"', '"""')
-        for delimiter in delimiters:
-            if not self.string_delimiter_fits(string_value, delimiter):
-                continue
-            if self.f_string_delimiters_conflict(f_string_delimiter, delimiter):
-                continue
-            return delimiter
-        if "'" in f_string_delimiter:
-            return '"'
-        return "'"
 
     def write_interpolation(
         self,
@@ -1093,13 +1108,29 @@ class Decompiler(ast.NodeVisitor):
             sys.version_info >= (3, 14)
             and isinstance(self.get_parent_node(), ast.TemplateStr)
         )
-        with self.f_literalise_if(not has_parent):
+        delimiter = "'"
+        if not has_parent and sys.version_info < (3, 12):
+            wrapper = ast.JoinedStr(values=[node])
+            self.f_string_quote_plan = _FStringQuotePlan()
+            if not self.f_string_quote_plan.build(wrapper):
+                raise ValueError("cannot quote f-string expression without backslashes")
+            delimiter = self.f_string_quote_plan.delimiters[wrapper]
+        with self.f_literalise_if(not has_parent, delimiter=delimiter):
             self.write_interpolation(node.value, node.conversion, node.format_spec)
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         # A format spec contains string parts but has no f-string prefix or quotes.
         is_format_spec = getattr(self.get_parent_node(), "format_spec", None) is node
-        delimiter = "'" if is_format_spec else self.f_string_delimiter(node)
+        delimiter = "'"
+        if not is_format_spec and sys.version_info < (3, 12):
+            if not self.f_string_delimiters:
+                self.f_string_quote_plan = _FStringQuotePlan()
+                if not self.f_string_quote_plan.build(node):
+                    raise ValueError(
+                        "cannot quote f-string expression without backslashes"
+                    )
+            assert self.f_string_quote_plan is not None
+            delimiter = self.f_string_quote_plan.delimiters[node]
         with self.f_literalise_if(not is_format_spec, delimiter=delimiter):
             for value in node.values:
                 self._write_tf_string_part(value)
@@ -1150,8 +1181,7 @@ class Decompiler(ast.NodeVisitor):
             self.write_string(value, kind)
         elif isinstance(value, bytes):
             if self.has_parent_of_type(ast.FormattedValue):
-                self.write("b")
-                self.write_string(value.decode("latin1"))
+                self.write_string(value.decode("latin1"), kind="b")
             else:
                 self.write(repr(value))
         elif isinstance(value, (int, float, complex)):
