@@ -483,3 +483,17 @@ async def f(xs):
     d = (*x async for x in xs)
 """
     )
+
+
+def test_with_tuple_context_manager() -> None:
+    check("with ((a,)):\n    pass")
+    check("with ((a, b)):\n    pass")
+    check("with (a, b) as value:\n    pass")
+    check("with (a,), b:\n    pass")
+    check("with ():\n    pass")
+    check("async def f():\n    async with ((a, b)):\n        pass")
+    assert_decompiles(
+        "with ((a, b)) as value:\n    pass", "with (a, b) as value:\n    pass\n"
+    )
+    assert_decompiles("with ((a,)), b:\n    pass", "with (a,), b:\n    pass\n")
+    assert_decompiles("with (()):\n    pass", "with ():\n    pass\n")
