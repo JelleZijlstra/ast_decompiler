@@ -666,3 +666,48 @@ def test_nested_f_string_with_both_triple_quotes() -> None:
         )
     )
     assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
+
+
+def test_f_string_expression_quote_boundaries_and_control_characters() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    values = ("'", '"', "end'", 'end"', "both ' and \"", "é中😀", "\t", "\x1b", "a\nb")
+    for value in values:
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                for prefix in ("", "r", "b"):
+                    expression = prefix + inner + value + inner
+                    for field in (expression, "x:{" + expression + "}"):
+                        source = "f" + outer + "{" + field + "}" + outer
+                        try:
+                            ast.parse(source)
+                        except SyntaxError:
+                            continue
+                        check(source)
+                        checked += 1
+        assert checked > 0, repr(value)
+
+
+def test_nested_f_string_literal_unicode_and_control_characters() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    for value in ("é中😀", "\t", "\x1b", "a\nb", "'", '"'):
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                nested = "f" + inner + value + "{x}" + inner
+                source = "f" + outer + "{" + nested + "}" + outer
+                try:
+                    ast.parse(source)
+                except SyntaxError:
+                    continue
+                check(source)
+                checked += 1
+        assert checked > 0, repr(value)
+
+
+@skip_before((3, 12))
+def test_f_string_expression_escaped_strings_and_bytes() -> None:
+    for value in ("\\", "\\n", "\0", "\r\n", "\x1b", "é中😀", "'''\"\"\""):
+        for expression in (repr(value), repr(value.encode("utf-8"))):
+            check("f'{" + expression + "}'")
+            check("f'{x:{" + expression + "}}'")
