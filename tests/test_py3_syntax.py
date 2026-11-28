@@ -711,3 +711,38 @@ def test_f_string_expression_escaped_strings_and_bytes() -> None:
         for expression in (repr(value), repr(value.encode("utf-8"))):
             check("f'{" + expression + "}'")
             check("f'{x:{" + expression + "}}'")
+
+
+def test_nested_f_string_quotes_respect_all_enclosing_strings() -> None:
+    for source in (
+        "f\"{f'''{'a'}'''}\"",
+        "f\"{f'''{b'a'}'''}\"",
+        "f\"{f'''{x:{'a'}}'''}\"",
+        "f'''{f\"\"\"{f'{x}'}\"\"\"}'''",
+    ):
+        check(source)
+
+
+def test_nested_f_string_literal_trailing_quotes() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    for suffix in ("'", '"', "''", '""'):
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                source = (
+                    "f" + outer + "{f" + inner + "a'{x}" + suffix + inner + "}" + outer
+                )
+                try:
+                    tree = ast.parse(source, mode="eval")
+                except SyntaxError:
+                    continue
+                result = decompile(tree)
+                check(source)
+                assert eval(result, {"x": 7}) == eval(source, {"x": 7})
+                checked += 1
+        assert checked > 0, suffix
+
+
+def test_f_string_expression_adjacent_literals() -> None:
+    for expression in ("\"'''\" '''\n'''", "b\"'''\" b'''\n'''"):
+        check('f"""{' + expression + '}"""')
