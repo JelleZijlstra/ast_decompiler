@@ -418,7 +418,17 @@ class Decompiler(ast.NodeVisitor):
     visit_AsyncWith = visit_With
 
     def visit_withitem(self, node: ast.withitem) -> None:
-        self.visit(node.context_expr)
+        # Distinguish a tuple expression from parenthesized context managers.
+        parent = self.get_parent_node()
+        needs_extra_parens = (
+            isinstance(node.context_expr, ast.Tuple)
+            and bool(node.context_expr.elts)
+            and node.optional_vars is None
+            and isinstance(parent, (ast.With, ast.AsyncWith))
+            and len(parent.items) == 1
+        )
+        with self.parenthesize_if(needs_extra_parens):
+            self.visit(node.context_expr)
         if node.optional_vars:
             self.write(" as ")
             self.visit(node.optional_vars)
