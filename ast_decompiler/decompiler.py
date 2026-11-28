@@ -154,15 +154,43 @@ class Decompiler(ast.NodeVisitor):
         self.current_line = []
         self.current_indentation = starting_indentation
         self.node_stack = []
+        self.f_string_delimiters = []
         self.indentation = indentation
         self.max_line_length = line_length
 
     def run(self, ast: ast.AST) -> str:
-        self.visit(ast)
-        if self.current_line:
-            self.lines.append("".join(self.current_line))
-            self.current_line = []
-        return "".join(self.lines)
+        old_recursion_limit = sys.getrecursionlimit()
+        current_stack_depth = self._current_stack_depth()
+        recursion_limit = current_stack_depth + self._max_ast_depth(ast) * 20
+        if recursion_limit > old_recursion_limit:
+            sys.setrecursionlimit(recursion_limit)
+        try:
+            self.visit(ast)
+            if self.current_line:
+                self.lines.append("".join(self.current_line))
+                self.current_line = []
+            return "".join(self.lines)
+        finally:
+            if recursion_limit != old_recursion_limit:
+                sys.setrecursionlimit(old_recursion_limit)
+
+    def _current_stack_depth(self) -> int:
+        depth = 0
+        frame = sys._getframe()
+        while frame is not None:
+            depth += 1
+            frame = frame.f_back
+        return depth
+
+    def _max_ast_depth(self, node: ast.AST) -> int:
+        max_depth = 0
+        stack = [(node, 1)]
+        while stack:
+            current, depth = stack.pop()
+            max_depth = max(max_depth, depth)
+            for child in ast.iter_child_nodes(current):
+                stack.append((child, depth + 1))
+        return max_depth
 
     def visit(self, node: ast.AST) -> None:
         self.node_stack.append(node)
@@ -280,13 +308,73 @@ class Decompiler(ast.NodeVisitor):
             yield
 
     @contextmanager
-    def f_literalise_if(self, condition: bool) -> Generator[None, None, None]:
+    def disable_line_wrapping_if(self, condition: bool) -> Generator[None, None, None]:
+        old_max_line_length = self.max_line_length
         if condition:
-            self.write("f'")
+            self.max_line_length = sys.maxsize
+        try:
             yield
-            self.write("'")
+        finally:
+            self.max_line_length = old_max_line_length
+
+    @contextmanager
+    def f_literalise_if(
+        self, condition: bool, delimiter: str = "'"
+    ) -> Generator[None, None, None]:
+        if condition:
+            self.f_string_delimiters.append(delimiter)
+            self.write("f" + delimiter)
+            try:
+                yield
+            finally:
+                self.write(delimiter)
+                self.f_string_delimiters.pop()
         else:
             yield
+
+    def f_string_delimiter(self, node: ast.JoinedStr) -> str:
+        if sys.version_info >= (3, 12):
+            return "'"
+        delimiters = ("'", '"', '"""', "'''")
+        expression_literals = []
+        child_delimiters = []
+        for expression in self.f_string_expressions(node):
+            for child in ast.walk(expression):
+                if isinstance(child, ast.Constant):
+                    if isinstance(child.value, str):
+                        expression_literals.append(child.value)
+                    elif isinstance(child.value, bytes):
+                        expression_literals.append(child.value.decode("latin1"))
+                elif isinstance(child, ast.JoinedStr):
+                    child_delimiters.append(self.f_string_delimiter(child))
+        literal_text = [
+            value.value
+            for value in node.values
+            if isinstance(value, ast.Constant) and isinstance(value.value, str)
+        ]
+        # Prefer unescaped literal text. Before 3.12, only literal text can
+        # escape quotes; expressions must also avoid nested f-string delimiters.
+        for literals in (expression_literals + literal_text, expression_literals):
+            for delimiter in delimiters:
+                if all(delimiter not in value for value in literals) and not any(
+                    self.f_string_delimiters_conflict(delimiter, child_delimiter)
+                    for child_delimiter in child_delimiters
+                ):
+                    return delimiter
+        return delimiters[0]
+
+    def f_string_expressions(self, node: ast.JoinedStr) -> Iterable[ast.expr]:
+        for value in node.values:
+            if isinstance(value, ast.FormattedValue):
+                yield value.value
+                if value.format_spec is not None:
+                    yield from self.f_string_expressions(value.format_spec)
+
+    @staticmethod
+    def f_string_delimiters_conflict(parent: str, child: str) -> bool:
+        if len(parent) == 1:
+            return child.startswith(parent)
+        return parent == child
 
     def generic_visit(self, node: ast.AST) -> None:
         raise NotImplementedError(f"missing visit method for {node!r}")
@@ -912,7 +1000,7 @@ class Decompiler(ast.NodeVisitor):
             self.write('"""')
             return
         if self.has_parent_of_type(ast.FormattedValue):
-            delimiter = '"'
+            delimiter = self.string_delimiter_in_f_string_expr(string_value)
         else:
             delimiter = "'"
         self.write(delimiter)
@@ -921,58 +1009,87 @@ class Decompiler(ast.NodeVisitor):
         self.write(s)
         self.write(delimiter)
 
+    def string_delimiter_in_f_string_expr(self, string_value: str) -> str:
+        if not self.f_string_delimiters:
+            return '"'
+        f_string_delimiter = self.f_string_delimiters[-1]
+        if "'" in f_string_delimiter:
+            delimiters = ('"', '"""', "'", "'''")
+        else:
+            delimiters = ("'", "'''", '"', '"""')
+        for delimiter in delimiters:
+            if delimiter in string_value:
+                continue
+            if sys.version_info < (3, 12) and self.f_string_delimiters_conflict(
+                f_string_delimiter, delimiter
+            ):
+                continue
+            return delimiter
+        if "'" in f_string_delimiter:
+            return '"'
+        return "'"
+
+    def write_interpolation(
+        self,
+        value: ast.expr,
+        conversion: int,
+        format_spec: Optional[ast.expr],
+        expression_text: Optional[str] = None,
+    ) -> None:
+        self.write("{")
+        if expression_text is not None:
+            self.write(expression_text)
+        else:
+            with self.disable_line_wrapping_if(sys.version_info < (3, 12)):
+                add_space = isinstance(
+                    value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
+                )
+                if add_space:
+                    self.write(" ")
+                with self.parenthesize_if(isinstance(value, ast.Lambda)):
+                    self.visit(value)
+                if add_space:
+                    self.write(" ")
+        if conversion != -1:
+            self.write(f"!{chr(conversion)}")
+        if format_spec is not None:
+            self.write(":")
+            if isinstance(format_spec, ast.JoinedStr):
+                self.visit(format_spec)
+            elif isinstance(format_spec, ast.Constant) and isinstance(
+                format_spec.value, str
+            ):
+                self.write(format_spec.value)
+            else:
+                raise TypeError(f"format spec must be a string, not {format_spec}")
+        self.write("}")
+
     def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
         has_parent = isinstance(self.get_parent_node(), ast.JoinedStr) or (
             sys.version_info >= (3, 14)
             and isinstance(self.get_parent_node(), ast.TemplateStr)
         )
         with self.f_literalise_if(not has_parent):
-            self.write("{")
-            if isinstance(node.value, ast.JoinedStr):
-                raise NotImplementedError(
-                    "ast_decompiler does not support nested f-strings yet"
-                )
-            add_space = isinstance(
-                node.value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
-            )
-            if add_space:
-                self.write(" ")
-            with self.parenthesize_if(isinstance(node.value, ast.Lambda)):
-                self.visit(node.value)
-            if add_space:
-                self.write(" ")
-            if node.conversion != -1:
-                self.write(f"!{chr(node.conversion)}")
-            if node.format_spec is not None:
-                self.write(":")
-                if isinstance(node.format_spec, ast.JoinedStr):
-                    self.visit(node.format_spec)
-                elif isinstance(node.format_spec, ast.Constant) and isinstance(
-                    node.format_spec.value, str
-                ):
-                    self.write(node.format_spec.value)
-                else:
-                    raise TypeError(
-                        f"format spec must be a string, not {node.format_spec}"
-                    )
-            self.write("}")
+            self.write_interpolation(node.value, node.conversion, node.format_spec)
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        has_parent = isinstance(self.get_parent_node(), ast.FormattedValue) or (
-            sys.version_info >= (3, 14)
-            and isinstance(self.get_parent_node(), ast.Interpolation)
-        )
-        with self.f_literalise_if(not has_parent):
+        # A format spec contains string parts but has no f-string prefix or quotes.
+        is_format_spec = getattr(self.get_parent_node(), "format_spec", None) is node
+        delimiter = "'" if is_format_spec else self.f_string_delimiter(node)
+        with self.f_literalise_if(not is_format_spec, delimiter=delimiter):
             for value in node.values:
                 self._write_tf_string_part(value)
 
     def _write_tf_string_part(self, value: ast.expr) -> None:
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            # always escape '
+            delimiter = (
+                self.f_string_delimiters[-1] if self.f_string_delimiters else "'"
+            )
+            quote_to_escape = delimiter[0]
             self.write(
                 value.value.encode("unicode-escape")
                 .decode("ascii")
-                .replace("'", r"\'")
+                .replace(quote_to_escape, "\\" + quote_to_escape)
                 .replace("{", "{{")
                 .replace("}", "}}")
             )
@@ -988,37 +1105,9 @@ class Decompiler(ast.NodeVisitor):
             self.write("'")
 
         def visit_Interpolation(self, node: ast.Interpolation) -> None:
-            self.write("{")
-            if isinstance(node.value, ast.JoinedStr):
-                raise NotImplementedError(
-                    "ast_decompiler does not support nested f-strings yet"
-                )
-            if node.str is None:
-                add_space = isinstance(
-                    node.value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
-                )
-                if add_space:
-                    self.write(" ")
-                self.visit(node.value)
-                if add_space:
-                    self.write(" ")
-            else:
-                self.write(node.str)
-            if node.conversion != -1:
-                self.write(f"!{chr(node.conversion)}")
-            if node.format_spec is not None:
-                self.write(":")
-                if isinstance(node.format_spec, ast.JoinedStr):
-                    self.visit(node.format_spec)
-                elif isinstance(node.format_spec, ast.Constant) and isinstance(
-                    node.format_spec.value, str
-                ):
-                    self.write(node.format_spec.value)
-                else:
-                    raise TypeError(
-                        f"format spec must be a string, not {node.format_spec}"
-                    )
-            self.write("}")
+            self.write_interpolation(
+                node.value, node.conversion, node.format_spec, expression_text=node.str
+            )
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if isinstance(node.value, str):
@@ -1033,7 +1122,11 @@ class Decompiler(ast.NodeVisitor):
         elif isinstance(value, str):
             self.write_string(value, kind)
         elif isinstance(value, bytes):
-            self.write(repr(value))
+            if self.has_parent_of_type(ast.FormattedValue):
+                self.write("b")
+                self.write_string(value.decode("latin1"))
+            else:
+                self.write(repr(value))
         elif isinstance(value, (int, float, complex)):
             self.write_number(value)
         elif isinstance(value, (bool, type(None))):
@@ -1053,7 +1146,6 @@ class Decompiler(ast.NodeVisitor):
 
     def visit_Starred(self, node: ast.Starred) -> None:
         self.write("*")
-
         with self.parenthesize_if(
             not isinstance(
                 node.value, (ast.Name, ast.Attribute, ast.Call, ast.Constant)
