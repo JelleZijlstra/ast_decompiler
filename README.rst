@@ -25,7 +25,8 @@ You can install ``ast_decompiler`` directly from PyPI using ``uv``::
 Tests and formatting
 ====================
 
-To run the tests, install ``pytest`` in a virtual environment. Then, either use
-``tox``, or simply run ``pytest tests/``.
+To run the tests, install the test dependencies in a virtual environment with
+``pip install -r test_requirements.txt``. Then, either use ``tox``, or simply run
+``pytest tests/``.
 
 The code is formatted with Black.

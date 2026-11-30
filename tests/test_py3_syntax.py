@@ -627,6 +627,7 @@ def test_with_tuple_context_manager() -> None:
     assert_decompiles("with ((a,)), b:\n    pass", "with (a,), b:\n    pass\n")
     assert_decompiles("with (()):\n    pass", "with ():\n    pass\n")
 
+
 @skip_before((3, 14))
 def test_tstring_preserves_braced_expression_whitespace() -> None:
     for expression in ("{a, b}", "{a: b}", "{a for a in b}", "{a: b for a, b in c}"):
