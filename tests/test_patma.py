@@ -1,6 +1,33 @@
 import ast
+import sys
+
+import pytest
+
+from ast_decompiler import decompile
 
 from .tests import check, skip_before
+
+
+@skip_before((3, 10))
+def test_zero_imaginary_mapping_key() -> None:
+    check("match x:\n    case {0j: _}:\n        pass\n")
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 10), reason="Pattern matching requires Python 3.10"
+)
+@pytest.mark.parametrize(
+    "number,literal", [(-5j, "-5j"), (-0j, "-0j")], ids=["negative", "negative-zero"]
+)
+def test_generated_negative_imaginary_mapping_key(
+    number: complex, literal: str
+) -> None:
+    source = f"match x:\n    case {{{literal}: _}}:\n        pass\n"
+    tree = ast.parse(source)
+    tree.body[0].cases[0].pattern.keys[0] = ast.Constant(value=number)
+    result = decompile(tree)
+    assert result == source
+    check(result)
 
 
 @skip_before((3, 10))

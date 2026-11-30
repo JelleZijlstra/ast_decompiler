@@ -859,17 +859,28 @@ class Decompiler(ast.NodeVisitor):
             self.visit(node.value)
 
     def write_number(self, number: Union[int, float, complex]) -> None:
+        if (isinstance(number, (int, float)) and number < 0) or (
+            isinstance(number, complex)
+            and number.real == 0.0
+            and math.copysign(1, number.imag) < 0
+        ):
+            # Use unary-minus precedence instead of always adding parentheses.
+            magnitude = (
+                complex(0, -number.imag) if isinstance(number, complex) else -number
+            )
+            me = self.node_stack.pop()
+            try:
+                self.visit(
+                    ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=magnitude))
+                )
+            finally:
+                self.node_stack.append(me)
+            return
         should_parenthesize = (
             isinstance(number, int)
             and number >= 0
             and isinstance(self.get_parent_node(), ast.Attribute)
         )
-        if not should_parenthesize:
-            should_parenthesize = (
-                isinstance(number, complex)
-                and number.real == 0.0
-                and (number.imag < 0 or number.imag == -0.0)
-            )
         with self.parenthesize_if(should_parenthesize):
             if isinstance(number, float) and math.isinf(number):
                 # otherwise we write inf, which won't be parsed back right
@@ -877,17 +888,6 @@ class Decompiler(ast.NodeVisitor):
                 self.write("1e1000" if number > 0 else "-1e1000")
             elif isinstance(number, complex) and cmath.isinf(number):
                 self.write("1e1000j" if number.imag > 0 else "-1e1000j")
-            elif isinstance(number, (int, float)) and number < 0:
-                # needed for precedence to work correctly
-                me = self.node_stack.pop()
-                if isinstance(number, int):
-                    val = str(-number)
-                else:
-                    val = repr(type(number)(-number))  # - of long may be int
-                self.visit(
-                    ast.UnaryOp(op=ast.USub(), operand=ast.Name(id=val, ctx=ast.Load()))
-                )
-                self.node_stack.append(me)
             else:
                 self.write(repr(number))
 
