@@ -1,7 +1,4 @@
 import ast
-from typing import Callable
-
-import pytest
 from ast_decompiler import decompile
 from .tests import assert_decompiles, check, skip_before
 
@@ -13,45 +10,32 @@ def test_non_module() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "number,literal",
-    [(-5j, "-5j"), (-0j, "-0j"), (-complex(0, float("inf")), "-1e1000j")],
-    ids=["negative", "negative-zero", "negative-infinity"],
-)
-@pytest.mark.parametrize(
-    "node_factory,template",
-    [
-        pytest.param(lambda value: value, "{}", id="standalone"),
-        pytest.param(
-            lambda value: ast.BinOp(
-                left=value, op=ast.Pow(), right=ast.Constant(value=2)
+def test_negative_imaginary_constant_precedence() -> None:
+    for number, literal in (
+        (-5j, "-5j"),
+        (-0j, "-0j"),
+        (-complex(0, float("inf")), "-1e1000j"),
+    ):
+        value = ast.Constant(value=number)
+        cases = (
+            (value, literal),
+            (
+                ast.BinOp(left=value, op=ast.Pow(), right=ast.Constant(value=2)),
+                f"({literal}) ** 2",
             ),
-            "({}) ** 2",
-            id="power-base",
-        ),
-        pytest.param(
-            lambda value: ast.Attribute(value=value, attr="real", ctx=ast.Load()),
-            "({}).real",
-            id="attribute",
-        ),
-        pytest.param(
-            lambda value: ast.Subscript(
-                value=value, slice=ast.Name(id="x", ctx=ast.Load()), ctx=ast.Load()
+            (
+                ast.Attribute(value=value, attr="real", ctx=ast.Load()),
+                f"({literal}).real",
             ),
-            "({})[x]",
-            id="subscript",
-        ),
-    ],
-)
-def test_negative_imaginary_constant_precedence(
-    number: complex,
-    literal: str,
-    node_factory: Callable[[ast.expr], ast.expr],
-    template: str,
-) -> None:
-    result = decompile(node_factory(ast.Constant(value=number)))
-    assert result == template.format(literal)
-    check(result)
+            (
+                ast.Subscript(
+                    value=value, slice=ast.Name(id="x", ctx=ast.Load()), ctx=ast.Load()
+                ),
+                f"({literal})[x]",
+            ),
+        )
+        for node, expected in cases:
+            assert_decompiles(node, expected)
 
 
 def test_FunctionDef() -> None:
