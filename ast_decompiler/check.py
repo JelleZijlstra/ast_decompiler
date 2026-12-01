@@ -22,7 +22,7 @@ def check(code: str, line_length=100) -> None:
             print(line)
         raise
 
-    dumped = ast.dump(ast.parse(code))
+    dumped = ast.dump(tree)
     new_dumped = ast.dump(new_tree)
 
     if dumped != new_dumped:

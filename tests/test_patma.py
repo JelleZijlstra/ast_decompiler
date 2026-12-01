@@ -1,6 +1,20 @@
 import ast
 
-from .tests import check, skip_before
+from .tests import assert_decompiles, check, skip_before
+
+
+@skip_before((3, 10))
+def test_zero_imaginary_mapping_key() -> None:
+    check("match x:\n    case {0j: _}:\n        pass\n")
+
+
+@skip_before((3, 10))
+def test_generated_negative_imaginary_mapping_key() -> None:
+    for number, literal in ((-5j, "-5j"), (-0j, "-0j")):
+        source = f"match x:\n    case {{{literal}: _}}:\n        pass\n"
+        tree = ast.parse(source)
+        tree.body[0].cases[0].pattern.keys[0] = ast.Constant(value=number)
+        assert_decompiles(tree, source)
 
 
 @skip_before((3, 10))

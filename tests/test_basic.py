@@ -10,6 +10,34 @@ def test_non_module() -> None:
     )
 
 
+def test_negative_imaginary_constant_precedence() -> None:
+    for number, literal in (
+        (-5j, "-5j"),
+        (-0j, "-0j"),
+        (-complex(0, float("inf")), "-1e1000j"),
+    ):
+        value = ast.Constant(value=number)
+        cases = (
+            (value, literal),
+            (
+                ast.BinOp(left=value, op=ast.Pow(), right=ast.Constant(value=2)),
+                f"({literal}) ** 2",
+            ),
+            (
+                ast.Attribute(value=value, attr="real", ctx=ast.Load()),
+                f"({literal}).real",
+            ),
+            (
+                ast.Subscript(
+                    value=value, slice=ast.Name(id="x", ctx=ast.Load()), ctx=ast.Load()
+                ),
+                f"({literal})[x]",
+            ),
+        )
+        for node, expected in cases:
+            assert_decompiles(node, expected)
+
+
 def test_FunctionDef() -> None:
     check(
         """
