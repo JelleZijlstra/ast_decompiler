@@ -243,6 +243,24 @@ class _FStringQuotePlan:
         return None
 
 
+def _starts_with_brace(value: ast.expr) -> bool:
+    # Compound expressions can start with a dict/set too, e.g. "{} == x".
+    # A preceding replacement-field brace must not combine with that token.
+    while True:
+        if isinstance(value, (ast.BinOp, ast.Compare)):
+            value = value.left
+        elif isinstance(value, ast.BoolOp) and value.values:
+            value = value.values[0]
+        elif isinstance(value, ast.IfExp):
+            value = value.body
+        elif isinstance(value, (ast.Attribute, ast.Subscript)):
+            value = value.value
+        elif isinstance(value, ast.Call):
+            value = value.func
+        else:
+            return isinstance(value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp))
+
+
 class Decompiler(ast.NodeVisitor):
     def __init__(
         self, indentation: int, line_length: int, starting_indentation: int
@@ -1080,9 +1098,7 @@ class Decompiler(ast.NodeVisitor):
             self.write(expression_text)
         else:
             with self.disable_line_wrapping_if(sys.version_info < (3, 12)):
-                add_space = isinstance(
-                    value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
-                )
+                add_space = _starts_with_brace(value)
                 if add_space:
                     self.write(" ")
                 with self.parenthesize_if(isinstance(value, ast.Lambda)):
