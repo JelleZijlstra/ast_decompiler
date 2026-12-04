@@ -896,8 +896,15 @@ class Decompiler(ast.NodeVisitor):
             self.write(kind)
         if isinstance(self.get_parent_node(), ast.Expr) and '"""' not in string_value:
             self.write('"""')
-            s = string_value.encode("unicode-escape").decode("ascii")
-            s = s.replace("\\n", "\n")
+            # Escape each physical line separately so literal backslash-n text
+            # cannot be mistaken for an encoded newline.
+            s = "\n".join(
+                line.encode("unicode-escape").decode("ascii")
+                for line in string_value.split("\n")
+            )
+            # Keep a final literal quote separate from the closing delimiter.
+            if s.endswith('"'):
+                s = s[:-1] + '\\"'
             self.write(s)
             self.write('"""')
             return
