@@ -732,7 +732,10 @@ class Decompiler(ast.NodeVisitor):
 
     def write_double_starred(self, node: ast.AST) -> None:
         self.write("**")
-        with self.parenthesize_if(isinstance(node, (ast.IfExp, ast.Lambda))):
+        with self.parenthesize_if(
+            isinstance(node, (ast.BoolOp, ast.Compare, ast.IfExp, ast.Lambda))
+            or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not))
+        ):
             self.visit(node)
 
     def visit_Set(self, node: ast.Set) -> None:
