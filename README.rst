@@ -14,6 +14,13 @@ A usage example::
 
 This module supports Python 3.9 through 3.15.
 
+Installation
+============
+
+You can install ``ast_decompiler`` directly from PyPI using ``uv``::
+
+    uv pip install ast_decompiler
+
 ====================
 Tests and formatting
 ====================
