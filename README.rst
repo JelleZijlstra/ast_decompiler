@@ -4,6 +4,13 @@ ast_decompiler
 
 ast_decompiler is a module for generating Python code given an AST.
 
+Installation
+============
+
+You can install ``ast_decompiler`` directly from PyPI using ``pip``::
+
+    pip install ast_decompiler
+
 A usage example::
 
     >> import ast
