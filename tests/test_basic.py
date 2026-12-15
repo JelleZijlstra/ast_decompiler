@@ -1,4 +1,7 @@
 import ast
+import math
+from unittest.mock import patch
+
 from ast_decompiler import decompile
 from .tests import assert_decompiles, check, skip_before
 
@@ -10,11 +13,20 @@ def test_non_module() -> None:
     )
 
 
+def test_deep_attribute_chain() -> None:
+    source = "x" + ".a" * 2700
+    f_string = "f'{" + source + "}'"
+    with patch("sys.setrecursionlimit", side_effect=AssertionError):
+        # ast.dump() itself recurses too deeply for check() on this tree.
+        assert_decompiles(source, source + "\n", do_check=False)
+        assert_decompiles(f_string, f_string + "\n", do_check=False)
+
+
 def test_negative_imaginary_constant_precedence() -> None:
     for number, literal in (
         (-5j, "-5j"),
         (-0j, "-0j"),
-        (-complex(0, float("inf")), "-1e1000j"),
+        (-complex(0, math.inf), "-1e1000j"),
     ):
         value = ast.Constant(value=number)
         cases = (

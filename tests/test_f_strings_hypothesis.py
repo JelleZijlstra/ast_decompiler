@@ -113,6 +113,7 @@ def test_f_string_literal_text(text: str, delimiter: str) -> None:
     escaped = _literal_text(escaped.replace(delimiter[0], "\\" + delimiter[0]))
     source = "f" + delimiter + escaped + "{value}" + delimiter
     result = _assert_round_trip(source)
+    # static analysis: ignore[incompatible_call]
     assert eval(result, {"value": 7}) == text + "7"
 
 
@@ -140,4 +141,7 @@ def test_raw_f_string_literal_text(text: str, prefix: str) -> None:
     assume(candidates)
     for source in candidates:
         result = _assert_round_trip(source)
-        assert eval(result, {"value": 7}) == eval(source, {"value": 7})
+        # static analysis: ignore[incompatible_call]
+        expected = eval(source, {"value": 7})
+        # static analysis: ignore[incompatible_call]
+        assert eval(result, {"value": 7}) == expected
