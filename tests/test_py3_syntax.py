@@ -270,6 +270,12 @@ def test_formatted_dict_with_format_spec() -> None:
     check("f\"{ {} :'''}\"")
 
 
+def test_format_spec_with_literal_braces() -> None:
+    check(r"f'{x:\x7b}'")
+    check(r"f'{x:\x7d}'")
+    check(r"f'{x:\x7b{width}\x7d}'")
+
+
 def test_nested_f_string() -> None:
     check("f'{f\"\"}'")
     check("f'{f\"x\"}'")
@@ -751,6 +757,29 @@ def test_nested_f_string_literal_trailing_quotes() -> None:
 def test_f_string_expression_adjacent_literals() -> None:
     for expression in ("\"'''\" '''\n'''", "b\"'''\" b'''\n'''"):
         check('f"""{' + expression + '}"""')
+
+
+def test_f_string_expression_adjacent_literal_keeps_long_text_together() -> None:
+    text = "x" * 256
+    source = 'f"""{"\'\'\'" ' + "'''\n" + text + "'''}\"\"\""
+    check(source)
+    assert text in decompile(ast.parse(source))
+
+
+def test_f_string_expression_shared_literal_uses_enclosing_quotes() -> None:
+    source = 'f"""{f\'{"same"}\'} {"same"} {' + "'''\n'''}\"\"\""
+    tree = ast.parse(source, mode="eval")
+    assert isinstance(tree.body, ast.JoinedStr)
+    nested, _, direct, *_ = tree.body.values
+    assert isinstance(nested, ast.FormattedValue)
+    assert isinstance(nested.value, ast.JoinedStr)
+    assert isinstance(direct, ast.FormattedValue)
+    field = nested.value.values[0]
+    assert isinstance(field, ast.FormattedValue)
+    field.value = direct.value
+    result = decompile(tree)
+    check(result)
+    assert ast.dump(ast.parse(result, mode="eval")) == ast.dump(tree)
 
 
 def test_nested_f_string_adjacent_literals() -> None:
