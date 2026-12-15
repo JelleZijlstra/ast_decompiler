@@ -163,13 +163,19 @@ class _FStringQuotePlan:
     _delimiters = ("'", '"', '"""', "'''")
 
     def __init__(self) -> None:
-        self.groups: Dict[ast.JoinedStr, Sequence[Tuple[str, Sequence[ast.expr]]]] = {}
-        self.literals: Dict[ast.Constant, Sequence[Tuple[str, str]]] = {}
+        # A caller-built AST can reuse a node in different replacement fields.
+        self.groups: Dict[
+            Tuple[ast.JoinedStr, Tuple[str, ...]],
+            Sequence[Tuple[str, Sequence[ast.expr]]],
+        ] = {}
+        self.literals: Dict[
+            Tuple[ast.Constant, Tuple[str, ...]], Sequence[Tuple[str, str]]
+        ] = {}
 
     def build(self, node: ast.JoinedStr, outer: Tuple[str, ...] = ()) -> bool:
         delimiter = self._find_delimiter(node.values, outer)
         if delimiter is not None:
-            self.groups[node] = [(delimiter, node.values)]
+            self.groups[node, outer] = [(delimiter, node.values)]
             return True
         if not outer:
             return False
@@ -210,7 +216,7 @@ class _FStringQuotePlan:
             # A trailing quote may require more text or a field before closing.
         if group:
             return False
-        self.groups[node] = groups
+        self.groups[node, outer] = groups
         return True
 
     def _find_delimiter(
@@ -225,7 +231,11 @@ class _FStringQuotePlan:
         return None
 
     def _contents_fit(
-        self, values: Sequence[ast.expr], active: Tuple[str, ...], closing: bool = False
+        self,
+        values: Sequence[ast.expr],
+        active: Tuple[str, ...],
+        closing: bool = False,
+        is_format_spec: bool = False,
     ) -> bool:
         for index, value in enumerate(values):
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -234,6 +244,8 @@ class _FStringQuotePlan:
                 text = value.value
                 if "\\" in text or "\0" in text:
                     return False
+                if is_format_spec and ("{" in text or "}" in text):
+                    return False  # Literal braces in format specs need escapes.
                 if any(quote in text for quote in active):
                     return False
                 if "\n" in text and any(len(quote) == 1 for quote in active):
@@ -244,8 +256,12 @@ class _FStringQuotePlan:
             elif isinstance(value, ast.FormattedValue):
                 if not self._expression_fits(value.value, active):
                     return False
-                if isinstance(value.format_spec, ast.JoinedStr):
-                    if not self._contents_fit(value.format_spec.values, active):
+                spec = value.format_spec
+                if isinstance(spec, ast.JoinedStr):
+                    if not self._contents_fit(spec.values, active, is_format_spec=True):
+                        return False
+                elif isinstance(spec, ast.Constant):
+                    if not self._contents_fit([spec], active, is_format_spec=True):
                         return False
         return True
 
@@ -271,39 +287,52 @@ class _FStringQuotePlan:
     def _plan_literal(
         self, node: ast.Constant, text: str, active: Tuple[str, ...]
     ) -> bool:
-        delimiter = self._literal_delimiter(text, active)
-        if delimiter is not None:
-            self.literals[node] = [(delimiter, text)]
-            return True
-        # Adjacent literals preserve the Constant AST while separating quote
-        # runs that cannot appear inside any single compatible literal.
-        parts = []
-        for character in text:
-            delimiter = self._literal_delimiter(character, active)
-            if delimiter is None:
-                return False
-            parts.append((delimiter, character))
-        if not parts:
-            return False
-        self.literals[node] = parts
-        return True
-
-    def _literal_delimiter(self, text: str, active: Tuple[str, ...]) -> Optional[str]:
         if "\\" in text or "\0" in text:
-            return None
-        if "\n" in text and any(len(quote) == 1 for quote in active):
-            return None
+            return False
+
+        single_quote_active = any(len(quote) == 1 for quote in active)
+        candidates = []
         for delimiter in self._delimiters:
-            if delimiter in text:
+            if any(quote in delimiter for quote in active):
                 continue
-            if len(delimiter) == 1 and "\n" in text:
-                continue
-            if len(delimiter) == 3 and text.endswith(delimiter[0]):
-                continue
-            source = delimiter + text + delimiter
-            if not any(quote in source for quote in active):
-                return delimiter
-        return None
+            forbidden = active + (delimiter,)
+            if single_quote_active or len(delimiter) == 1:
+                forbidden += ("\n",)
+            candidates.append(
+                (delimiter, re.compile("|".join(map(re.escape, forbidden))))
+            )
+        if not candidates:
+            return False
+
+        if not text:
+            self.literals[node, active] = [(candidates[0][0], "")]
+            return True
+
+        # Emit the longest prefix that fits under any delimiter. Trimming a
+        # valid token from the left also leaves a valid suffix, so each cut can
+        # be chosen independently.
+        parts = []
+        start = 0
+        while start < len(text):
+            best_end = start
+            best_delimiter = ""
+            for delimiter, forbidden_pattern in candidates:
+                match = forbidden_pattern.search(text, start)
+                end = match.start() if match else len(text)
+                if len(delimiter) == 3:
+                    while end > start and text[end - 1] == delimiter[0]:
+                        end -= 1
+                if end > best_end:
+                    best_end = end
+                    best_delimiter = delimiter
+                    if end == len(text):
+                        break
+            if best_end == start:
+                return False
+            parts.append((best_delimiter, text[start:best_end]))
+            start = best_end
+        self.literals[node, active] = parts
+        return True
 
 
 def _starts_with_brace(value: ast.expr) -> bool:
@@ -1094,7 +1123,8 @@ class Decompiler(ast.NodeVisitor):
         in_f_string_expression = self.has_parent_of_type(ast.FormattedValue)
         if in_f_string_expression and sys.version_info < (3, 12):
             assert self.f_string_quote_plan is not None
-            parts = self.f_string_quote_plan.literals[self.node_stack[-1]]
+            active = tuple(self.f_string_delimiters)
+            parts = self.f_string_quote_plan.literals[self.node_stack[-1], active]
             self.write(
                 " ".join((kind or "") + quote + text + quote for quote, text in parts)
             )
@@ -1150,7 +1180,7 @@ class Decompiler(ast.NodeVisitor):
             elif isinstance(format_spec, ast.Constant) and isinstance(
                 format_spec.value, str
             ):
-                self.write(format_spec.value)
+                self._write_tf_string_text(format_spec.value, is_format_spec=True)
             else:
                 raise TypeError(f"format spec must be a string, not {format_spec}")
         self.write("}")
@@ -1166,7 +1196,7 @@ class Decompiler(ast.NodeVisitor):
             self.f_string_quote_plan = _FStringQuotePlan()
             if not self.f_string_quote_plan.build(wrapper):
                 raise ValueError("cannot quote f-string expression without backslashes")
-            delimiter = self.f_string_quote_plan.groups[wrapper][0][0]
+            delimiter = self.f_string_quote_plan.groups[wrapper, ()][0][0]
         with self.f_literalise_if(not has_parent, delimiter=delimiter):
             self.write_interpolation(node.value, node.conversion, node.format_spec)
 
@@ -1175,37 +1205,44 @@ class Decompiler(ast.NodeVisitor):
         is_format_spec = getattr(self.get_parent_node(), "format_spec", None) is node
         groups: Sequence[Tuple[str, Sequence[ast.expr]]] = [("'", node.values)]
         if not is_format_spec and sys.version_info < (3, 12):
-            if not self.f_string_delimiters:
+            outer = tuple(self.f_string_delimiters)
+            if not outer:
                 self.f_string_quote_plan = _FStringQuotePlan()
                 if not self.f_string_quote_plan.build(node):
                     raise ValueError(
                         "cannot quote f-string expression without backslashes"
                     )
             assert self.f_string_quote_plan is not None
-            groups = self.f_string_quote_plan.groups[node]
+            groups = self.f_string_quote_plan.groups[node, outer]
         for index, (delimiter, values) in enumerate(groups):
             if index:
                 self.write(" ")
             with self.f_literalise_if(not is_format_spec, delimiter=delimiter):
                 for value in values:
-                    self._write_tf_string_part(value)
+                    self._write_tf_string_part(value, is_format_spec=is_format_spec)
 
-    def _write_tf_string_part(self, value: ast.expr) -> None:
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+    def _write_tf_string_text(self, text: str, is_format_spec: bool) -> None:
+        if sys.version_info >= (3, 12) or len(self.f_string_delimiters) <= 1:
             delimiter = (
                 self.f_string_delimiters[-1] if self.f_string_delimiters else "'"
             )
-            quote_to_escape = delimiter[0]
-            if sys.version_info < (3, 12) and len(self.f_string_delimiters) > 1:
-                # Nested literal text is also inside the outer expression.
-                text = value.value
-            else:
-                text = (
-                    value.value.encode("unicode-escape")
-                    .decode("ascii")
-                    .replace(quote_to_escape, "\\" + quote_to_escape)
-                )
+            quote = delimiter[0]
+            text = (
+                text.encode("unicode-escape")
+                .decode("ascii")
+                .replace(quote, "\\" + quote)
+            )
+        # Inside format specs a brace starts or closes a replacement field.
+        if is_format_spec:
+            self.write(text.replace("{", r"\x7b").replace("}", r"\x7d"))
+        else:
             self.write(text.replace("{", "{{").replace("}", "}}"))
+
+    def _write_tf_string_part(
+        self, value: ast.expr, is_format_spec: bool = False
+    ) -> None:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            self._write_tf_string_text(value.value, is_format_spec)
         elif isinstance(value, ast.FormattedValue):
             # The enclosing string is already open. Write the field directly
             # to keep parser-supported f-string nesting within the stack limit.
