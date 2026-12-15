@@ -1,8 +1,18 @@
 import ast
+import sys
 
 from ast_decompiler import decompile
 
 from .tests import assert_decompiles, check, skip_after, skip_before
+
+
+def _can_parse(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return False
+    else:
+        return True
 
 
 def test_MatMult() -> None:
@@ -248,10 +258,101 @@ def test_FormattedValue() -> None:
     check('f"{{"')
     check('f"}}"')
     check('f"{{{a}"')
+    check('''f""" {f"{f'a'+'b'}"+"c"} """''')
+    check("""f""" + "'''" + """{f"'"!a}""" + "'''" + """ """)
+    check('''f"'\\""''')
+    check(
+        'f"{long_name or long_name or long_name or long_name or long_name or long_name or long_name or long_name}"'
+    )
 
 
 def test_formatted_dict_with_format_spec() -> None:
     check("f\"{ {} :'''}\"")
+
+
+def test_format_spec_with_literal_braces() -> None:
+    check(r"f'{x:\x7b}'")
+    check(r"f'{x:\x7d}'")
+    check(r"f'{x:\x7b{width}\x7d}'")
+
+
+def test_standalone_formatted_value() -> None:
+    field = ast.FormattedValue(
+        value=ast.Constant(value="text"),
+        conversion=ord("r"),
+        format_spec=ast.JoinedStr(values=[ast.Constant(value=">{}")]),
+    )
+    assert_decompiles(field, r"""f'{"text"!r:>\x7b\x7d}'""")
+
+
+def test_nested_f_string() -> None:
+    check("f'{f\"\"}'")
+    check("f'{f\"x\"}'")
+    if sys.version_info >= (3, 12):
+        check('f\'{f"\\""}\'')
+    check("f'{f\"{x}\"}'")
+    check("f'''{f'{f\"{b}\"}'}'''")
+
+
+def test_f_string_expression_string_quote_selection() -> None:
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.Constant(value='has "double" quote'), conversion=-1
+                )
+            ]
+        )
+    )
+    source = decompile(node)
+    assert ast.dump(ast.parse(source, mode="eval")) == ast.dump(node)
+
+
+def test_nested_f_string_in_format_spec() -> None:
+    for source in (
+        "f\"{x:{f'{y}'}}\"",
+        "f\"{x:{'width'}}\"",
+        "f\"{x:{b'width'}}\"",
+        'f"""{x:{f\'{y:{f"{z}"}}\'}}"""',
+    ):
+        tree = ast.parse(source, mode="eval")
+        result = ast.parse(decompile(tree), mode="eval")
+        assert ast.dump(result) == ast.dump(tree)
+
+
+def _f_string_expr_limit() -> int:
+    n = 0
+    source = "x"
+    while True:
+        for delimiter in ("'", '"', '"""', "'''"):
+            nested = "f" + delimiter + "{" + source + "}" + delimiter
+            try:
+                compile(nested, "<test>", "eval")
+            except SyntaxError:
+                continue
+            else:
+                source = nested
+                break
+        else:
+            break
+        n += 1
+    return n
+
+
+def _nested_f_string(depth: int) -> str:
+    source = "x"
+    delimiters = ("'", '"', '"""', "'''")
+    for i in range(depth):
+        delimiter = delimiters[i % len(delimiters)]
+        source = "f" + delimiter + "{" + source + "}" + delimiter
+    return source
+
+
+def test_nested_f_string_up_to_supported_limit() -> None:
+    limit = _f_string_expr_limit()
+    assert limit > 0
+    for depth in range(1, limit + 1):
+        check(_nested_f_string(depth))
 
 
 def test_Bytes() -> None:
@@ -412,6 +513,8 @@ def test_tstring() -> None:
     check("t'}}'")
     check("t'{{{a}}}'")
     check("t'{a}é'")
+    check("t'{f\"{x}\"}'")
+    check("t'{f'{f'{x}'}'}'")
 
 
 @skip_before((3, 14))
@@ -427,6 +530,48 @@ def test_tstring_generated_interpolation() -> None:
     )
     node = ast.Expression(body=ast.TemplateStr(values=[interpolation]))
     assert decompile(node) == "t'{a + b}'"
+
+
+@skip_before((3, 14))
+def test_tstring_generated_interpolation_nested_f_string() -> None:
+    value: ast.expr = ast.Name(id="x", ctx=ast.Load())
+    for depth in range(5):
+        value = ast.JoinedStr(
+            values=[
+                ast.Constant(value=f"l{depth}="),
+                ast.FormattedValue(value=value, conversion=-1),
+            ]
+        )
+        interpolation = ast.Interpolation(value=value, str=None, conversion=-1)
+        node = ast.Expression(body=ast.TemplateStr(values=[interpolation]))
+        check(decompile(node))
+
+
+@skip_before((3, 15))
+def test_tstring_interpolation_with_braced_expression_str() -> None:
+    node = ast.Expression(
+        body=ast.TemplateStr(
+            values=[
+                ast.Interpolation(
+                    value=ast.DictComp(
+                        key=ast.Name(id="x", ctx=ast.Load()),
+                        value=None,
+                        generators=[
+                            ast.comprehension(
+                                target=ast.Name(id="y", ctx=ast.Store()),
+                                iter=ast.Name(id="z", ctx=ast.Load()),
+                                ifs=[],
+                                is_async=0,
+                            )
+                        ],
+                    ),
+                    str=" {**x for y in z}",
+                    conversion=-1,
+                )
+            ]
+        )
+    )
+    check(decompile(node))
 
 
 @skip_before((3, 14))
@@ -497,3 +642,155 @@ def test_with_tuple_context_manager() -> None:
     )
     assert_decompiles("with ((a,)), b:\n    pass", "with (a,), b:\n    pass\n")
     assert_decompiles("with (()):\n    pass", "with ():\n    pass\n")
+
+
+@skip_before((3, 14))
+def test_tstring_preserves_braced_expression_whitespace() -> None:
+    for expression in ("{a, b}", "{a: b}", "{a for a in b}", "{a: b for a, b in c}"):
+        for conversion in ("", "!a", "!r", "!s"):
+            for leading, trailing in ((" ", " "), (" ", ""), ("\t", ""), ("  ", "\t")):
+                source = "t'{" + leading + expression + trailing + conversion + "}'"
+                tree = ast.parse(source, mode="eval")
+                result = ast.parse(decompile(tree), mode="eval")
+                assert ast.dump(result) == ast.dump(tree)
+
+
+def test_f_string_expression_bytes_quote_selection() -> None:
+    check("f'{b\"\"!s}'")
+    check("f'{b\"abc\"}'")
+    check("f\"{b'abc'}\"")
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.Constant(value=b'has "double" quote'), conversion=-1
+                )
+            ]
+        )
+    )
+    assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
+
+
+def test_nested_f_string_with_both_triple_quotes() -> None:
+    node = ast.Expression(
+        body=ast.JoinedStr(
+            values=[
+                ast.FormattedValue(
+                    value=ast.JoinedStr(values=[ast.Constant(value="'")]), conversion=97
+                ),
+                ast.Constant(value="'" * 3 + '"' * 3),
+            ]
+        )
+    )
+    assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
+
+
+def test_f_string_expression_quote_boundaries_and_control_characters() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    values = ("'", '"', "end'", 'end"', "both ' and \"", "é中😀", "\t", "\x1b", "a\nb")
+    for value in values:
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                for prefix in ("", "r", "b"):
+                    expression = prefix + inner + value + inner
+                    for field in (expression, "x:{" + expression + "}"):
+                        source = "f" + outer + "{" + field + "}" + outer
+                        try:
+                            ast.parse(source)
+                        except SyntaxError:
+                            continue
+                        check(source)
+                        checked += 1
+        assert checked > 0, repr(value)
+
+
+def test_nested_f_string_literal_unicode_and_control_characters() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    for value in ("é中😀", "\t", "\x1b", "a\nb", "'", '"'):
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                nested = "f" + inner + value + "{x}" + inner
+                source = "f" + outer + "{" + nested + "}" + outer
+                try:
+                    ast.parse(source)
+                except SyntaxError:
+                    continue
+                check(source)
+                checked += 1
+        assert checked > 0, repr(value)
+
+
+@skip_before((3, 12))
+def test_f_string_expression_escaped_strings_and_bytes() -> None:
+    for value in ("\\", "\\n", "\0", "\r\n", "\x1b", "é中😀", "'''\"\"\""):
+        for expression in (repr(value), repr(value.encode("utf-8"))):
+            check("f'{" + expression + "}'")
+            check("f'{x:{" + expression + "}}'")
+
+
+def test_nested_f_string_quotes_respect_all_enclosing_strings() -> None:
+    for source in (
+        "f\"{f'''{'a'}'''}\"",
+        "f\"{f'''{b'a'}'''}\"",
+        "f\"{f'''{x:{'a'}}'''}\"",
+        "f'''{f\"\"\"{f'{x}'}\"\"\"}'''",
+    ):
+        check(source)
+
+
+def test_nested_f_string_literal_trailing_quotes() -> None:
+    delimiters = ("'", '"', '"""', "'''")
+    for suffix in ("'", '"', "''", '""'):
+        checked = 0
+        for outer in delimiters:
+            for inner in delimiters:
+                source = (
+                    "f" + outer + "{f" + inner + "a'{x}" + suffix + inner + "}" + outer
+                )
+                try:
+                    tree = ast.parse(source, mode="eval")
+                except SyntaxError:
+                    continue
+                result = decompile(tree)
+                check(source)
+                # static analysis: ignore[incompatible_call]
+                expected = eval(source, {"x": 7})
+                # static analysis: ignore[incompatible_call]
+                assert eval(result, {"x": 7}) == expected
+                checked += 1
+        assert checked > 0, suffix
+
+
+def test_f_string_expression_adjacent_literals() -> None:
+    for expression in ("\"'''\" '''\n'''", "b\"'''\" b'''\n'''"):
+        check('f"""{' + expression + '}"""')
+
+
+def test_f_string_expression_adjacent_literal_keeps_long_text_together() -> None:
+    text = "x" * 256
+    source = 'f"""{"\'\'\'" ' + "'''\n" + text + "'''}\"\"\""
+    check(source)
+    assert text in decompile(ast.parse(source))
+
+
+def test_f_string_expression_shared_literal_uses_enclosing_quotes() -> None:
+    source = 'f"""{f\'{"same"}\'} {"same"} {' + "'''\n'''}\"\"\""
+    tree = ast.parse(source, mode="eval")
+    assert isinstance(tree.body, ast.JoinedStr)
+    nested, _, direct, *_ = tree.body.values
+    assert isinstance(nested, ast.FormattedValue)
+    assert isinstance(nested.value, ast.JoinedStr)
+    assert isinstance(direct, ast.FormattedValue)
+    field = nested.value.values[0]
+    assert isinstance(field, ast.FormattedValue)
+    field.value = direct.value
+    result = decompile(tree)
+    check(result)
+    assert ast.dump(ast.parse(result, mode="eval")) == ast.dump(tree)
+
+
+def test_nested_f_string_adjacent_literals() -> None:
+    check('f"""{f"\'\'\'" f\'""\' f\'"\'}"""')
+    check('f"""{f"\'\'\'" f\'""\' f\'"{x!r:>3}"\' f"\'\'\'" f\'""\' f\'"\'}"""')
