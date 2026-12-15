@@ -319,8 +319,9 @@ def _f_string_expr_limit() -> int:
                 source = nested
                 break
         else:
-            return n
+            break
         n += 1
+    return n
 
 
 def _nested_f_string(depth: int) -> str:
@@ -739,7 +740,10 @@ def test_nested_f_string_literal_trailing_quotes() -> None:
                     continue
                 result = decompile(tree)
                 check(source)
-                assert eval(result, {"x": 7}) == eval(source, {"x": 7})
+                # static analysis: ignore[incompatible_call]
+                expected = eval(source, {"x": 7})
+                # static analysis: ignore[incompatible_call]
+                assert eval(result, {"x": 7}) == expected
                 checked += 1
         assert checked > 0, suffix
 
@@ -747,3 +751,8 @@ def test_nested_f_string_literal_trailing_quotes() -> None:
 def test_f_string_expression_adjacent_literals() -> None:
     for expression in ("\"'''\" '''\n'''", "b\"'''\" b'''\n'''"):
         check('f"""{' + expression + '}"""')
+
+
+def test_nested_f_string_adjacent_literals() -> None:
+    check('f"""{f"\'\'\'" f\'""\' f\'"\'}"""')
+    check('f"""{f"\'\'\'" f\'""\' f\'"{x!r:>3}"\' f"\'\'\'" f\'""\' f\'"\'}"""')

@@ -8,6 +8,7 @@ import ast
 import cmath
 from contextlib import contextmanager
 import math
+import re
 import sys
 from typing import (
     Any,
@@ -162,68 +163,130 @@ class _FStringQuotePlan:
     _delimiters = ("'", '"', '"""', "'''")
 
     def __init__(self) -> None:
-        self.delimiters: Dict[ast.JoinedStr, str] = {}
+        self.groups: Dict[ast.JoinedStr, Sequence[Tuple[str, Sequence[ast.expr]]]] = {}
         self.literals: Dict[ast.Constant, Sequence[Tuple[str, str]]] = {}
 
     def build(self, node: ast.JoinedStr, outer: Tuple[str, ...] = ()) -> bool:
+        delimiter = self._find_delimiter(node.values, outer)
+        if delimiter is not None:
+            self.groups[node] = [(delimiter, node.values)]
+            return True
+        if not outer:
+            return False
+
+        # The parser merges adjacent f-strings into one JoinedStr. The merged
+        # text and fields may require different delimiters inside an outer field.
+        parts: list[ast.expr] = []
+        for value in node.values:
+            if (
+                isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+                and self._find_delimiter([value], outer) is None
+            ):
+                parts.extend(
+                    ast.Constant(value=text)
+                    for text in re.findall(r"['\"\n]|[^'\"\n]+", value.value)
+                )
+            else:
+                parts.append(value)
+
+        groups: list[Tuple[str, Sequence[ast.expr]]] = []
+        group: list[ast.expr] = []
+        for part in parts:
+            if (
+                group
+                and isinstance(group[-1], ast.Constant)
+                and isinstance(part, ast.Constant)
+            ):
+                group[-1] = ast.Constant(value=group[-1].value + part.value)
+            else:
+                group.append(part)
+            delimiter = self._find_delimiter(group, outer)
+            if delimiter is not None:
+                groups.append((delimiter, group))
+                group = []
+            elif self._find_delimiter(group, outer, closing=False) is None:
+                return False
+            # A trailing quote may require more text or a field before closing.
+        if group:
+            return False
+        self.groups[node] = groups
+        return True
+
+    def _find_delimiter(
+        self, values: Sequence[ast.expr], outer: Tuple[str, ...], closing: bool = True
+    ) -> Optional[str]:
         for delimiter in self._delimiters:
             if any(quote in delimiter for quote in outer):
                 continue
             active = outer + (delimiter,)
-            if self._contents_fit(node, active, closing=True):
-                self.delimiters[node] = delimiter
-                return True
-        return False
+            if self._contents_fit(values, active, closing=closing):
+                return delimiter
+        return None
 
     def _contents_fit(
-        self, node: ast.JoinedStr, active: Tuple[str, ...], closing: bool = False
+        self, values: Sequence[ast.expr], active: Tuple[str, ...], closing: bool = False
     ) -> bool:
-        for index, value in enumerate(node.values):
+        for index, value in enumerate(values):
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 if len(active) == 1:
                     continue  # Outermost literal text can escape any quotes.
                 text = value.value
+                if "\\" in text or "\0" in text:
+                    return False
                 if any(quote in text for quote in active):
                     return False
                 if "\n" in text and any(len(quote) == 1 for quote in active):
                     return False
-                if closing and index == len(node.values) - 1:
+                if closing and index == len(values) - 1:
                     if text.endswith(active[-1][0]):
                         return False
             elif isinstance(value, ast.FormattedValue):
                 if not self._expression_fits(value.value, active):
                     return False
                 if isinstance(value.format_spec, ast.JoinedStr):
-                    if not self._contents_fit(value.format_spec, active):
+                    if not self._contents_fit(value.format_spec.values, active):
                         return False
         return True
 
     def _expression_fits(self, node: ast.AST, active: Tuple[str, ...]) -> bool:
-        if isinstance(node, ast.JoinedStr):
-            return self.build(node, active)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-            text = node.value
-            if isinstance(text, bytes):
-                text = text.decode("latin1")
-            delimiter = self._literal_delimiter(text, active)
-            if delimiter is not None:
-                self.literals[node] = [(delimiter, text)]
-                return True
-            # Adjacent literals preserve the Constant AST while separating quote
-            # runs that cannot appear inside any single compatible literal.
-            parts = []
-            for character in text:
-                delimiter = self._literal_delimiter(character, active)
-                if delimiter is None:
+        pending = [node]
+        while pending:
+            child = pending.pop()
+            if isinstance(child, ast.JoinedStr):
+                if not self.build(child, active):
                     return False
-                parts.append((delimiter, character))
-            if not parts:
-                return False
-            self.literals[node] = parts
+            elif isinstance(child, ast.Constant) and isinstance(
+                child.value, (str, bytes)
+            ):
+                text = child.value
+                if isinstance(text, bytes):
+                    text = text.decode("latin1")
+                if not self._plan_literal(child, text, active):
+                    return False
+            else:
+                pending.extend(ast.iter_child_nodes(child))
+        return True
+
+    def _plan_literal(
+        self, node: ast.Constant, text: str, active: Tuple[str, ...]
+    ) -> bool:
+        delimiter = self._literal_delimiter(text, active)
+        if delimiter is not None:
+            self.literals[node] = [(delimiter, text)]
             return True
-        return all(
-            self._expression_fits(child, active) for child in ast.iter_child_nodes(node)
-        )
+        # Adjacent literals preserve the Constant AST while separating quote
+        # runs that cannot appear inside any single compatible literal.
+        parts = []
+        for character in text:
+            delimiter = self._literal_delimiter(character, active)
+            if delimiter is None:
+                return False
+            parts.append((delimiter, character))
+        if not parts:
+            return False
+        self.literals[node] = parts
+        return True
 
     def _literal_delimiter(self, text: str, active: Tuple[str, ...]) -> Optional[str]:
         if "\\" in text or "\0" in text:
@@ -275,38 +338,11 @@ class Decompiler(ast.NodeVisitor):
         self.max_line_length = line_length
 
     def run(self, ast: ast.AST) -> str:
-        old_recursion_limit = sys.getrecursionlimit()
-        current_stack_depth = self._current_stack_depth()
-        recursion_limit = current_stack_depth + self._max_ast_depth(ast) * 20
-        if recursion_limit > old_recursion_limit:
-            sys.setrecursionlimit(recursion_limit)
-        try:
-            self.visit(ast)
-            if self.current_line:
-                self.lines.append("".join(self.current_line))
-                self.current_line = []
-            return "".join(self.lines)
-        finally:
-            if recursion_limit != old_recursion_limit:
-                sys.setrecursionlimit(old_recursion_limit)
-
-    def _current_stack_depth(self) -> int:
-        depth = 0
-        frame = sys._getframe()
-        while frame is not None:
-            depth += 1
-            frame = frame.f_back
-        return depth
-
-    def _max_ast_depth(self, node: ast.AST) -> int:
-        max_depth = 0
-        stack = [(node, 1)]
-        while stack:
-            current, depth = stack.pop()
-            max_depth = max(max_depth, depth)
-            for child in ast.iter_child_nodes(current):
-                stack.append((child, depth + 1))
-        return max_depth
+        self.visit(ast)
+        if self.current_line:
+            self.lines.append("".join(self.current_line))
+            self.current_line = []
+        return "".join(self.lines)
 
     def visit(self, node: ast.AST) -> None:
         self.node_stack.append(node)
@@ -1123,14 +1159,14 @@ class Decompiler(ast.NodeVisitor):
             self.f_string_quote_plan = _FStringQuotePlan()
             if not self.f_string_quote_plan.build(wrapper):
                 raise ValueError("cannot quote f-string expression without backslashes")
-            delimiter = self.f_string_quote_plan.delimiters[wrapper]
+            delimiter = self.f_string_quote_plan.groups[wrapper][0][0]
         with self.f_literalise_if(not has_parent, delimiter=delimiter):
             self.write_interpolation(node.value, node.conversion, node.format_spec)
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         # A format spec contains string parts but has no f-string prefix or quotes.
         is_format_spec = getattr(self.get_parent_node(), "format_spec", None) is node
-        delimiter = "'"
+        groups: Sequence[Tuple[str, Sequence[ast.expr]]] = [("'", node.values)]
         if not is_format_spec and sys.version_info < (3, 12):
             if not self.f_string_delimiters:
                 self.f_string_quote_plan = _FStringQuotePlan()
@@ -1139,10 +1175,13 @@ class Decompiler(ast.NodeVisitor):
                         "cannot quote f-string expression without backslashes"
                     )
             assert self.f_string_quote_plan is not None
-            delimiter = self.f_string_quote_plan.delimiters[node]
-        with self.f_literalise_if(not is_format_spec, delimiter=delimiter):
-            for value in node.values:
-                self._write_tf_string_part(value)
+            groups = self.f_string_quote_plan.groups[node]
+        for index, (delimiter, values) in enumerate(groups):
+            if index:
+                self.write(" ")
+            with self.f_literalise_if(not is_format_spec, delimiter=delimiter):
+                for value in values:
+                    self._write_tf_string_part(value)
 
     def _write_tf_string_part(self, value: ast.expr) -> None:
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -1160,6 +1199,16 @@ class Decompiler(ast.NodeVisitor):
                     .replace(quote_to_escape, "\\" + quote_to_escape)
                 )
             self.write(text.replace("{", "{{").replace("}", "}}"))
+        elif isinstance(value, ast.FormattedValue):
+            # The enclosing string is already open. Write the field directly
+            # to keep parser-supported f-string nesting within the stack limit.
+            self.node_stack.append(value)
+            try:
+                self.write_interpolation(
+                    value.value, value.conversion, value.format_spec
+                )
+            finally:
+                self.node_stack.pop()
         else:
             self.visit(value)
 
@@ -1201,8 +1250,19 @@ class Decompiler(ast.NodeVisitor):
             raise NotImplementedError(repr(value))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.visit(node.value)
-        self.write(f".{node.attr}")
+        attributes = [node.attr]
+        value = node.value
+        depth = len(self.node_stack)
+        try:
+            while isinstance(value, ast.Attribute):
+                self.node_stack.append(value)
+                attributes.append(value.attr)
+                value = value.value
+            self.visit(value)
+        finally:
+            del self.node_stack[depth:]
+        for attribute in reversed(attributes):
+            self.write(f".{attribute}")
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         self.visit(node.value)
