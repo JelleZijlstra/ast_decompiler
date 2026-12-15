@@ -276,6 +276,15 @@ def test_format_spec_with_literal_braces() -> None:
     check(r"f'{x:\x7b{width}\x7d}'")
 
 
+def test_standalone_formatted_value() -> None:
+    field = ast.FormattedValue(
+        value=ast.Constant(value="text"),
+        conversion=ord("r"),
+        format_spec=ast.JoinedStr(values=[ast.Constant(value=">{}")]),
+    )
+    assert_decompiles(field, r"""f'{"text"!r:>\x7b\x7d}'""")
+
+
 def test_nested_f_string() -> None:
     check("f'{f\"\"}'")
     check("f'{f\"x\"}'")
