@@ -251,6 +251,26 @@ def test_FormattedValue() -> None:
     check('f"{{{a}"')
 
 
+def test_nested_fstrings() -> None:
+    check("""f'{f"hello"}'""")
+    check("""f'{f"hello {name}"!r:>{width}}'""")
+    check("""f'{func(f"{x}")}'""")
+    check("""f'{value:{f"{width}"}}'""")
+
+
+@skip_before((3, 12))
+def test_nested_fstrings_same_quote() -> None:
+    check('''f"{f'tottime ({unit})':>{widths['tottime']}}"''')
+    check('f"{f"{f"{x}"}"}"')
+
+
+def test_formatted_expression_starting_with_brace() -> None:
+    check("f'{ {1: 2}.keys()}'")
+    check("f'{ {x} | {y}}'")
+    check("f'{ {x: y for x, y in pairs}[key]!r}'")
+    check("f'{ {x for x in xs} or default}'", line_length=8)
+
+
 def test_formatted_dict_with_format_spec() -> None:
     check("f\"{ {} :'''}\"")
 
@@ -397,6 +417,7 @@ def test_fstring_debug_specifier() -> None:
 
 @skip_before((3, 14))
 def test_tstring() -> None:
+    check("""t'{f"hello {name}"!r:>{width}}'""")
     check("t'a'")
     check("t'{a}'")
     check("t'{a=}'")
@@ -428,6 +449,11 @@ def test_tstring_generated_interpolation() -> None:
     )
     node = ast.Expression(body=ast.TemplateStr(values=[interpolation]))
     assert decompile(node) == "t'{a + b}'"
+
+    interpolation.value = ast.parse("{1: 2}.keys()", mode="eval").body
+    assert decompile(node) == "t'{ {1: 2}.keys() }'"
+    interpolation.value = ast.parse("lambda: 1", mode="eval").body
+    assert decompile(node) == "t'{(lambda: 1)}'"
 
 
 @skip_before((3, 14))
