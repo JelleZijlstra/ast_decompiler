@@ -54,8 +54,9 @@ class _CallArgs(ast.AST):
         self.args = args
 
 
+_NO_PRECEDENCE = -2
 _PRECEDENCE: Dict[Type[ast.AST], int] = {
-    _CallArgs: -1,
+    _CallArgs: _NO_PRECEDENCE,
     ast.Or: 0,
     ast.And: 1,
     ast.Not: 2,
@@ -80,6 +81,10 @@ _PRECEDENCE: Dict[Type[ast.AST], int] = {
     ast.Call: 12,
     ast.Attribute: 12,
 }
+
+if hasattr(ast, "Coalesce"):  # Python 3.16, after alpha 2
+    _OP_TO_STR[ast.Coalesce] = "??"
+    _PRECEDENCE[ast.Coalesce] = -1  # Below or, above conditional expressions.
 
 
 def decompile(
@@ -172,10 +177,10 @@ class Decompiler(ast.NodeVisitor):
 
     def precedence_of_node(self, node: Optional[ast.AST]) -> int:
         if node is None:
-            return -1
+            return _NO_PRECEDENCE
         if isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BoolOp)):
             return _PRECEDENCE[type(node.op)]
-        return _PRECEDENCE.get(type(node), -1)
+        return _PRECEDENCE.get(type(node), _NO_PRECEDENCE)
 
     def get_parent_node(self) -> Optional[ast.AST]:
         try:
@@ -611,7 +616,7 @@ class Decompiler(ast.NodeVisitor):
         my_prec = self.precedence_of_node(node)
         parent_prec = self.precedence_of_node(self.get_parent_node())
         with self.parenthesize_if(my_prec <= parent_prec):
-            op = "and" if isinstance(node.op, ast.And) else "or"
+            op = _OP_TO_STR[type(node.op)]
             self.write_expression_list(
                 node.values, separator=f" {op} ", final_separator_if_multiline=False
             )
@@ -1082,7 +1087,7 @@ class Decompiler(ast.NodeVisitor):
             allow_parens = True
             should_parenthesize = not isinstance(
                 parent_node,
-                (ast.Expr, ast.Assign, ast.AugAssign, ast.Return, ast.Yield, ast.Index),
+                (ast.Expr, ast.Assign, ast.AugAssign, ast.Return, ast.Yield),
             )
             if (
                 isinstance(parent_node, ast.comprehension)

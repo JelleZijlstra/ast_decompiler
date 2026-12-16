@@ -1,4 +1,5 @@
 Unreleased
+- Support Python 3.16, including the `??` operator (PEP 824)
 - Support Python 3.15
 - Support Python 3.14; stop testing Python 3.8
 
