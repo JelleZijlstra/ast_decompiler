@@ -5,7 +5,6 @@ Implementation of the decompiler class.
 """
 
 import ast
-import cmath
 from contextlib import contextmanager
 import math
 import sys
@@ -889,8 +888,14 @@ class Decompiler(ast.NodeVisitor):
                 # otherwise we write inf, which won't be parsed back right
                 # I don't know of any way to write nan with a literal
                 self.write("1e1000" if number > 0 else "-1e1000")
-            elif isinstance(number, complex) and cmath.isinf(number):
-                self.write("1e1000j" if number.imag > 0 else "-1e1000j")
+            elif isinstance(number, complex):
+                literal = repr(number).replace("inf", "1e1000")
+                if sys.version_info >= (3, 10) and self.has_parent_of_type(
+                    ast.MatchMapping
+                ):
+                    # Mapping pattern keys cannot be parenthesized.
+                    literal = literal.strip("()")
+                self.write(literal)
             else:
                 self.write(repr(number))
 

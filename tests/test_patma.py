@@ -9,8 +9,13 @@ def test_zero_imaginary_mapping_key() -> None:
 
 
 @skip_before((3, 10))
-def test_generated_negative_imaginary_mapping_key() -> None:
-    for number, literal in ((-5j, "-5j"), (-0j, "-0j")):
+def test_generated_complex_mapping_key() -> None:
+    for number, literal in (
+        (-5j, "-5j"),
+        (-0j, "-0j"),
+        (1 + 2j, "1+2j"),
+        (1 + 1e1000j, "1+1e1000j"),
+    ):
         source = f"match x:\n    case {{{literal}: _}}:\n        pass\n"
         tree = ast.parse(source)
         tree.body[0].cases[0].pattern.keys[0] = ast.Constant(value=number)
