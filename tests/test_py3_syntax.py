@@ -1,4 +1,5 @@
 import ast
+from unittest import skipUnless
 
 from ast_decompiler import decompile
 
@@ -483,6 +484,21 @@ async def f(xs):
     d = (*x async for x in xs)
 """
     )
+
+
+@skipUnless(hasattr(ast, "Coalesce"), "requires PEP 824")
+def test_coalesce() -> None:
+    assert_decompiles("a ?? b ?? c", "a ?? b ?? c\n")
+    assert_decompiles("a or b ?? c and d", "a or b ?? c and d\n")
+    check("(a ?? b) ?? c")
+    check("a ?? (b ?? c)")
+    check("(a ?? b) or c")
+    check("a and (b ?? c)")
+    check("a ?? b if c ?? d else e ?? f")
+    check("a ?? (b if c else d)")
+    check("f(a ?? b, (c ?? d).attr)")
+    check("[x for x in xs ?? ys if x ?? default]")
+    check("a ?? b ?? c", line_length=6)
 
 
 def test_with_tuple_context_manager() -> None:
