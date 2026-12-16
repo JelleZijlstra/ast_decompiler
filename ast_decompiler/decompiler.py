@@ -926,6 +926,19 @@ class Decompiler(ast.NodeVisitor):
         self.write(s)
         self.write(delimiter)
 
+    def _write_field_expression(self, value: ast.expr) -> None:
+        # Render the expression on its own so we can check its first character.
+        # Before PEP 701 we also can't wrap lines inside a replacement field.
+        field = Decompiler(self.indentation, sys.maxsize, self.current_indentation)
+        field.node_stack = self.node_stack.copy()
+        expression = field.run(value)
+        if expression.startswith("{"):
+            # Avoid an escaped "{{", e.g. in f'{ {1: 2}.keys()}'.
+            self.write(f" {expression} ")
+        else:
+            with self.parenthesize_if(isinstance(value, ast.Lambda)):
+                self.write(expression)
+
     def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
         has_parent = isinstance(self.get_parent_node(), ast.JoinedStr) or (
             sys.version_info >= (3, 14)
@@ -933,19 +946,7 @@ class Decompiler(ast.NodeVisitor):
         )
         with self.f_literalise_if(not has_parent):
             self.write("{")
-            if isinstance(node.value, ast.JoinedStr):
-                raise NotImplementedError(
-                    "ast_decompiler does not support nested f-strings yet"
-                )
-            add_space = isinstance(
-                node.value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
-            )
-            if add_space:
-                self.write(" ")
-            with self.parenthesize_if(isinstance(node.value, ast.Lambda)):
-                self.visit(node.value)
-            if add_space:
-                self.write(" ")
+            self._write_field_expression(node.value)
             if node.conversion != -1:
                 self.write(f"!{chr(node.conversion)}")
             if node.format_spec is not None:
@@ -963,11 +964,19 @@ class Decompiler(ast.NodeVisitor):
             self.write("}")
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        has_parent = isinstance(self.get_parent_node(), ast.FormattedValue) or (
-            sys.version_info >= (3, 14)
-            and isinstance(self.get_parent_node(), ast.Interpolation)
-        )
-        with self.f_literalise_if(not has_parent):
+        parent = self.get_parent_node()
+        is_format_spec = getattr(parent, "format_spec", None) is node
+        if sys.version_info < (3, 12) and not is_format_spec:
+            # Before PEP 701, nested f-strings need coordinated quote choices.
+            if any(
+                isinstance(child, ast.JoinedStr)
+                for field in ast.walk(node)
+                if isinstance(field, ast.FormattedValue)
+                for child in ast.walk(field.value)
+            ):
+                self.write(ast.unparse(node))
+                return
+        with self.f_literalise_if(not is_format_spec):
             for value in node.values:
                 self._write_tf_string_part(value)
 
@@ -994,19 +1003,8 @@ class Decompiler(ast.NodeVisitor):
 
         def visit_Interpolation(self, node: ast.Interpolation) -> None:
             self.write("{")
-            if isinstance(node.value, ast.JoinedStr):
-                raise NotImplementedError(
-                    "ast_decompiler does not support nested f-strings yet"
-                )
             if node.str is None:
-                add_space = isinstance(
-                    node.value, (ast.Set, ast.Dict, ast.SetComp, ast.DictComp)
-                )
-                if add_space:
-                    self.write(" ")
-                self.visit(node.value)
-                if add_space:
-                    self.write(" ")
+                self._write_field_expression(node.value)
             else:
                 self.write(node.str)
             if node.conversion != -1:
