@@ -32,6 +32,11 @@ def test_import() -> None:
     check_split(original, original, length_reduction=10)
 
 
+def test_star_import() -> None:
+    for original in ("from package import *\n", "from . import *\n"):
+        check_split(original, original)
+
+
 def test_global() -> None:
     original = "global a, b, c, d\n"
     check_split(original, original, length_reduction=10)

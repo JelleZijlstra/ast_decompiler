@@ -572,7 +572,8 @@ class Decompiler(ast.NodeVisitor):
         if node.module:
             self.write(node.module)
         self.write(" import ")
-        self.write_expression_list(node.names)
+        # A star import cannot be parenthesized.
+        self.write_expression_list(node.names, allow_newlines=node.names[0].name != "*")
         self.write_newline()
 
     def visit_Global(self, node: ast.Global) -> None:
