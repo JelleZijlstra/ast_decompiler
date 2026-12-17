@@ -110,7 +110,9 @@ class _LegacyFStringQuotes(_FStringQuotes):
             elif self._find_delimiter(group, outer, closing=False) is None:
                 return None
             # A trailing quote may require more text or a field before closing.
-        if group:
+        # An empty f-string still needs a delimiter. If none fit, make
+        # the enclosing string try a different quote instead of emitting nothing.
+        if group or not groups:
             return None
         return groups
 
