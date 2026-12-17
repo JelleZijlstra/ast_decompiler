@@ -738,6 +738,7 @@ def test_nested_f_string_quotes_respect_all_enclosing_strings() -> None:
         "f\"{f'''{b'a'}'''}\"",
         "f\"{f'''{x:{'a'}}'''}\"",
         "f'''{f\"\"\"{f'{x}'}\"\"\"}'''",
+        "f'''{f\"\"\"{f''}\"\"\"}'''",
     ):
         check(source)
 
