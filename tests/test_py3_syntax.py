@@ -1,6 +1,8 @@
 import ast
 import sys
 
+import pytest
+
 from ast_decompiler import decompile
 
 from .tests import assert_decompiles, check, skip_after, skip_before
@@ -766,6 +768,24 @@ def test_nested_f_string_literal_trailing_quotes() -> None:
 def test_f_string_expression_adjacent_literals() -> None:
     for expression in ("\"'''\" '''\n'''", "b\"'''\" b'''\n'''"):
         check('f"""{' + expression + '}"""')
+
+
+def test_adjacent_f_strings_requiring_different_delimiters() -> None:
+    # Each field needs a multiline literal and contains the opposite triple quote.
+    first = "f\"\"\"{\"'''\" '''\n'''}\"\"\""
+    second = first.translate(str.maketrans("'\"", "\"'"))
+    check(first + " " + second)
+
+
+@pytest.mark.parametrize("value", [b"\xff", "\r"])
+def test_f_string_field_requiring_escapes(value: object) -> None:
+    field = ast.FormattedValue(value=ast.Constant(value=value), conversion=-1)
+    node = ast.Expression(body=ast.JoinedStr(values=[field]))
+    if sys.version_info < (3, 12):
+        with pytest.raises(ValueError, match="without backslashes"):
+            decompile(node)
+    else:
+        assert ast.dump(ast.parse(decompile(node), mode="eval")) == ast.dump(node)
 
 
 def test_f_string_expression_adjacent_literal_keeps_long_text_together() -> None:
