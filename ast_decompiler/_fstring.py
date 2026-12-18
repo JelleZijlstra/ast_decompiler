@@ -192,7 +192,9 @@ class _LegacyFStringQuotes(_FStringQuotes):
         for delimiter in self._delimiters:
             if any(quote in delimiter for quote in active):
                 continue
-            forbidden = active + (delimiter,)
+            # The inner delimiter takes precedence if it is a prefix of
+            # an outer triple quote.
+            forbidden = (delimiter,) + active
             if single_quote_active or len(delimiter) == 1:
                 forbidden += ("\n",)
             candidates.append(
@@ -215,7 +217,9 @@ class _LegacyFStringQuotes(_FStringQuotes):
             best_delimiter = ""
             for delimiter, forbidden_pattern in candidates:
                 match = forbidden_pattern.search(text, start)
-                end = match.start() if match else len(text)
+                # A token may contain the first two characters of an outer
+                # triple quote. Split before the third to break the sequence.
+                end = match.end() - 1 if match else len(text)
                 if len(delimiter) == 3:
                     while end > start and text[end - 1] == delimiter[0]:
                         end -= 1
