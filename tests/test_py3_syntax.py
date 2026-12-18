@@ -815,3 +815,8 @@ def test_f_string_expression_shared_literal_uses_enclosing_quotes() -> None:
 def test_nested_f_string_adjacent_literals() -> None:
     check('f"""{f"\'\'\'" f\'""\' f\'"\'}"""')
     check('f"""{f"\'\'\'" f\'""\' f\'"{x!r:>3}"\' f"\'\'\'" f\'""\' f\'"\'}"""')
+
+
+def test_f_string_field_splits_outer_triple_quotes() -> None:
+    check('f"""{"\'\'\'" \'""\' \'"\'}"""')
+    check('f"""{b"\'\'\'" b\'""\' b\'"\'}"""')
