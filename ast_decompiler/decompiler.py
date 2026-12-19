@@ -150,10 +150,13 @@ class KeywordArg(ast.AST):
         self.value = value
 
 
-def _argument_type_comment(node: ast.AST) -> Optional[str]:
+def _argument_type_comment(
+    node: Union[ast.arg, KeywordArg, StarArg, DoubleStarArg],
+) -> Optional[str]:
     if isinstance(node, (KeywordArg, StarArg, DoubleStarArg)):
-        node = node.arg
-    return getattr(node, "type_comment", None)
+        return node.arg.type_comment
+    if isinstance(node, ast.arg):
+        return node.type_comment
 
 
 class Decompiler(ast.NodeVisitor):
@@ -337,7 +340,7 @@ class Decompiler(ast.NodeVisitor):
             self.write(" -> ")
             self.visit(node.returns)
         self.write(":")
-        self.write_type_comment(getattr(node, "type_comment", None))
+        self.write_type_comment(node.type_comment)
         self.write_newline()
 
         self.write_suite(node.body)
@@ -375,7 +378,7 @@ class Decompiler(ast.NodeVisitor):
         self.write(" in ")
         self.visit(node.iter)
         self.write(":")
-        self.write_type_comment(getattr(node, "type_comment", None))
+        self.write_type_comment(node.type_comment)
         self.write_newline()
         self.write_suite(node.body)
         self.write_else(node.orelse)
@@ -430,7 +433,7 @@ class Decompiler(ast.NodeVisitor):
         self.write("with ")
         self.write_expression_list(node.items, allow_newlines=False)
         self.write(":")
-        self.write_type_comment(getattr(node, "type_comment", None))
+        self.write_type_comment(node.type_comment)
         self.write_newline()
         self.write_suite(node.body)
 
@@ -493,7 +496,7 @@ class Decompiler(ast.NodeVisitor):
         self.write_expression_list(node.targets, separator=" = ", allow_newlines=False)
         self.write(" = ")
         self.visit(node.value)
-        self.write_type_comment(getattr(node, "type_comment", None))
+        self.write_type_comment(node.type_comment)
         self.write_newline()
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
