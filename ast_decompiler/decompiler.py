@@ -150,6 +150,15 @@ class KeywordArg(ast.AST):
         self.value = value
 
 
+def _argument_type_comment(
+    node: Union[ast.arg, KeywordArg, StarArg, DoubleStarArg],
+) -> Optional[str]:
+    if isinstance(node, (KeywordArg, StarArg, DoubleStarArg)):
+        return node.arg.type_comment
+    if isinstance(node, ast.arg):
+        return node.type_comment
+
+
 class Decompiler(ast.NodeVisitor):
     def __init__(
         self, indentation: int, line_length: int, starting_indentation: int
@@ -331,6 +340,7 @@ class Decompiler(ast.NodeVisitor):
             self.write(" -> ")
             self.visit(node.returns)
         self.write(":")
+        self.write_type_comment(node.type_comment)
         self.write_newline()
 
         self.write_suite(node.body)
@@ -368,6 +378,7 @@ class Decompiler(ast.NodeVisitor):
         self.write(" in ")
         self.visit(node.iter)
         self.write(":")
+        self.write_type_comment(node.type_comment)
         self.write_newline()
         self.write_suite(node.body)
         self.write_else(node.orelse)
@@ -402,6 +413,12 @@ class Decompiler(ast.NodeVisitor):
             self.write_suite(node.body)
         self.write_else(node.orelse)
 
+    def write_type_comment(self, comment: Optional[str]) -> None:
+        if comment is not None:
+            if "\n" in comment or "\r" in comment:
+                raise ValueError("type comments must be single-line")
+            self.write(" # type: " + comment)
+
     def write_else(self, orelse: Sequence[ast.AST]) -> None:
         if orelse:
             self.write_indentation()
@@ -416,6 +433,7 @@ class Decompiler(ast.NodeVisitor):
         self.write("with ")
         self.write_expression_list(node.items, allow_newlines=False)
         self.write(":")
+        self.write_type_comment(node.type_comment)
         self.write_newline()
         self.write_suite(node.body)
 
@@ -478,6 +496,7 @@ class Decompiler(ast.NodeVisitor):
         self.write_expression_list(node.targets, separator=" = ", allow_newlines=False)
         self.write(" = ")
         self.visit(node.value)
+        self.write_type_comment(node.type_comment)
         self.write_newline()
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
@@ -843,9 +862,7 @@ class Decompiler(ast.NodeVisitor):
         try:
             if args:
                 self.write_expression_list(
-                    args,
-                    need_parens=False,
-                    final_separator_if_multiline=False,  # it's illegal after *args and **kwargs
+                    args, need_parens=False, final_separator_if_multiline=False
                 )
 
             self.write(")")
@@ -1216,12 +1233,26 @@ class Decompiler(ast.NodeVisitor):
         if args:
             # lambdas can't have a multiline arglist
             allow_newlines = not isinstance(self.get_parent_node(), ast.Lambda)
-            self.write_expression_list(
-                args,
-                allow_newlines=allow_newlines,
-                need_parens=False,
-                final_separator_if_multiline=False,  # illegal after **kwargs
-            )
+            comments = [_argument_type_comment(arg) for arg in args]
+            if any(comment is not None for comment in comments):
+                if not allow_newlines:
+                    raise ValueError("lambda arguments cannot have type comments")
+                self.write_newline()
+                with self.add_indentation():
+                    for arg, comment in zip(args, comments):
+                        self.write_indentation()
+                        self.visit(arg)
+                        self.write(",")
+                        self.write_type_comment(comment)
+                        self.write_newline()
+                self.write_indentation()
+            else:
+                self.write_expression_list(
+                    args,
+                    allow_newlines=allow_newlines,
+                    need_parens=False,
+                    final_separator_if_multiline=False,
+                )
 
     def visit_arg(self, node: ast.arg) -> None:
         self.write(node.arg)
