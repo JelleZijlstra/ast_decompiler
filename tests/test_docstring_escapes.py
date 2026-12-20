@@ -1,4 +1,4 @@
-from .tests import check
+from tests.tests import check
 
 
 def test_docstring_preserves_literal_backslash_n() -> None:

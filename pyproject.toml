@@ -39,7 +39,7 @@ name = "Jelle Zijlstra"
 email = "jelle.zijlstra@gmail.com"
 
 [tool.flit.sdist]
-include = ["CHANGELOG", "README.rst", "*/test*.py"]
+include = ["CHANGELOG", "README.rst", "*/test*.py", "tests/__init__.py"]
 exclude = []
 
 [tool.pyanalyze]

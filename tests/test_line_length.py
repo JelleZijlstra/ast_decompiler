@@ -1,4 +1,4 @@
-from .tests import assert_decompiles
+from tests.tests import assert_decompiles
 
 
 def check_split(original: str, multiline: str, length_reduction: int = 2) -> None:
