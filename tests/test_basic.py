@@ -1,6 +1,6 @@
 import ast
 from ast_decompiler import decompile
-from .tests import assert_decompiles, check, skip_before
+from tests.tests import assert_decompiles, check, skip_before
 
 
 def test_non_module() -> None:

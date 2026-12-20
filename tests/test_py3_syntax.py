@@ -3,7 +3,7 @@ from unittest import skipUnless
 
 from ast_decompiler import decompile
 
-from .tests import assert_decompiles, check, skip_after, skip_before
+from tests.tests import assert_decompiles, check, skip_after, skip_before
 
 
 def test_MatMult() -> None:

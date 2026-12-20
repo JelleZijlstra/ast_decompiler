@@ -2,7 +2,7 @@ import ast
 
 from ast_decompiler import decompile
 
-from .tests import check, skip_before
+from tests.tests import check, skip_before
 
 
 @skip_before((3, 12))

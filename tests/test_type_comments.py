@@ -4,7 +4,7 @@ import pytest
 
 from ast_decompiler import decompile
 
-from .tests import check
+from tests.tests import check
 
 
 def test_assignment_type_comments() -> None:

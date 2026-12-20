@@ -1,6 +1,6 @@
 import ast
 
-from .tests import assert_decompiles, check, skip_before
+from tests.tests import assert_decompiles, check, skip_before
 
 
 @skip_before((3, 10))
